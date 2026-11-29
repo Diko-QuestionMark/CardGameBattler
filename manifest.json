@@ -3,7 +3,7 @@
   "short_name": "Duel Pahlawan",
   "description": "Game kartu taktis 1v1 lawan bot atau online bersama teman.",
   "start_url": "./index.html",
-  "display": "standalone",
+  "display": "fullscreen",
   "background_color": "#0c101d",
   "theme_color": "#14192b",
   "orientation": "any",
