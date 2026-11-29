@@ -20,6 +20,9 @@ let deps = {};
 let lastHeartbeatAt = 0;
 let lastEmoteAt = 0;
 let rematchStarting = false;
+let eventSource = null;
+let heartbeatTimer = null;
+let roomCache = {};
 
 export function showEmoteBubble(anchorEl, text) {
   if (!anchorEl || !text) return;
@@ -178,6 +181,15 @@ export function stopOnlinePolling() {
     clearInterval(online.pollTimer);
     online.pollTimer = null;
   }
+  if (heartbeatTimer) {
+    clearInterval(heartbeatTimer);
+    heartbeatTimer = null;
+  }
+  if (eventSource) {
+    eventSource.close();
+    eventSource = null;
+  }
+  roomCache = {};
 }
 
 function toArray(val) {
@@ -240,120 +252,102 @@ export async function pushOnlineState() {
   }
 }
 
-async function pollOnlineRoom() {
+function sendHeartbeat() {
   if (!online.active || !online.dbUrl || !online.roomCode) return;
-  try {
-    const now = Date.now();
-    if (now - lastHeartbeatAt >= HEARTBEAT_INTERVAL_MS) {
-      lastHeartbeatAt = now;
-      fetch(online.dbUrl + '/rooms/' + encodeURIComponent(online.roomCode) + '.json', {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ lastSeen: now })
-      }).catch(() => {});
+  const now = Date.now();
+  if (now - lastHeartbeatAt < HEARTBEAT_INTERVAL_MS) return;
+  lastHeartbeatAt = now;
+  fetch(online.dbUrl + '/rooms/' + encodeURIComponent(online.roomCode) + '.json', {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ lastSeen: now })
+  }).catch(() => {});
+}
+
+function applySsePatch(target, pathStr, value, isPatch) {
+  const parts = (pathStr || '/').split('/').filter(Boolean);
+  if (parts.length === 0) {
+    if (isPatch && value && typeof value === 'object') {
+      return Object.assign({}, target, value);
     }
+    return value && typeof value === 'object' ? value : {};
+  }
+  const root = Object.assign({}, target);
+  let cur = root;
+  for (let i = 0; i < parts.length - 1; i++) {
+    const k = parts[i];
+    cur[k] = (cur[k] && typeof cur[k] === 'object') ? Object.assign({}, cur[k]) : {};
+    cur = cur[k];
+  }
+  const last = parts[parts.length - 1];
+  if (isPatch && value && typeof value === 'object' && cur[last] && typeof cur[last] === 'object') {
+    cur[last] = Object.assign({}, cur[last], value);
+  } else if (value === null) {
+    delete cur[last];
+  } else {
+    cur[last] = value;
+  }
+  return root;
+}
 
-    const res = await fetch(online.dbUrl + '/rooms/' + encodeURIComponent(online.roomCode) + '.json');
-    if (!res.ok) return;
-    const data = await res.json();
-    if (!data || !data.state) return;
+function handleRoomSnapshot(data) {
+  if (!online.active || !data || !data.state) return;
+  const { el } = deps;
+  if (data.guestJoined && !online.connected) {
+    online.connected = true;
+    el.homeScreen.classList.add('hidden');
+    el.onlineModal.classList.remove('open');
+    el.activeRoomCode.textContent = online.roomCode;
+    el.roomPillBar.textContent = '🌐 ' + online.roomCode;
+    el.roomPillBar.classList.add('visible');
+    if (el.emoteWrap) el.emoteWrap.classList.add('visible');
+    if (el.onlineTimerPill) el.onlineTimerPill.classList.add('visible');
+    deps.setBanner('Temanmu bergabung! Duel 1v1 dimulai — Giliran Pemain 1.');
+    deps.render();
+  }
 
-    const { el } = deps;
-    if (data.guestJoined && !online.connected) {
-      online.connected = true;
-      el.homeScreen.classList.add('hidden');
-      el.onlineModal.classList.remove('open');
-      el.activeRoomCode.textContent = online.roomCode;
-      el.roomPillBar.textContent = '🌐 ' + online.roomCode;
-      el.roomPillBar.classList.add('visible');
-      if (el.emoteWrap) el.emoteWrap.classList.add('visible');
-      if (el.onlineTimerPill) el.onlineTimerPill.classList.add('visible');
-      deps.setBanner('Temanmu bergabung! Duel 1v1 dimulai — Giliran Pemain 1.');
-      deps.render();
+  if (data.emote && data.emote.at > lastEmoteAt) {
+    lastEmoteAt = data.emote.at;
+    if (data.emote.side !== online.mySide && el.enemyCommander) {
+      showEmoteBubble(el.enemyCommander, data.emote.text);
+      if (deps.SFX) deps.SFX.turn();
     }
+  }
 
-    if (data.emote && data.emote.at > lastEmoteAt) {
-      lastEmoteAt = data.emote.at;
-      if (data.emote.side !== online.mySide && el.enemyCommander) {
-        showEmoteBubble(el.enemyCommander, data.emote.text);
-        if (deps.SFX) deps.SFX.turn();
-      }
+  const curState = deps.getState();
+  const oppLeft = (data.leftBy && data.leftBy !== online.mySide) || (data.resignedBy && data.resignedBy !== online.mySide);
+  if (oppLeft && !online.opponentLeft) {
+    online.opponentLeft = true;
+    if (el.playAgainBtn) {
+      el.playAgainBtn.disabled = true;
+      el.playAgainBtn.textContent = 'Lawan Sudah Keluar';
     }
-
-    const curState = deps.getState();
-    const oppLeft = (data.leftBy && data.leftBy !== online.mySide) || (data.resignedBy && data.resignedBy !== online.mySide);
-    if (oppLeft && !online.opponentLeft) {
-      online.opponentLeft = true;
-      if (el.playAgainBtn) {
-        el.playAgainBtn.disabled = true;
-        el.playAgainBtn.textContent = 'Lawan Sudah Keluar';
-      }
-      if (el.overRematchStatus) {
-        el.overRematchStatus.classList.add('visible', 'left');
-        el.overRematchStatus.textContent = 'Lawan sudah meninggalkan room.';
-      }
+    if (el.overRematchStatus) {
+      el.overRematchStatus.classList.add('visible', 'left');
+      el.overRematchStatus.textContent = 'Lawan sudah meninggalkan room.';
     }
+  }
 
-    if (data.resignedBy && data.resignedBy !== online.mySide && curState && !curState.gameOver) {
-      curState[oppSideKey()].hp = 0;
-      deps.checkWinCondition('Lawan Online menyerah dan meninggalkan arena!');
-      deps.render();
-      return;
-    }
+  if (data.resignedBy && data.resignedBy !== online.mySide && curState && !curState.gameOver) {
+    curState[oppSideKey()].hp = 0;
+    deps.checkWinCondition('Lawan Online menyerah dan meninggalkan arena!');
+    deps.render();
+    return;
+  }
 
-    if (curState && curState.gameOver && !online.opponentLeft) {
-      const myReady = !!data['rematch_' + online.mySide];
-      const oppReady = !!data['rematch_' + oppSideKey()];
-      if (myReady && oppReady) {
-        if (online.mySide === 'player' && !rematchStarting) {
-          rematchStarting = true;
-          deps.startGame(true);
-          const fresh = deps.getState();
-          const nowTs = Date.now();
-          fresh.rev = (data.rev || 1) + 1;
-          fresh.turnStartedAt = nowTs;
-          fresh.banner = 'Duel Ulang dimulai! Giliran Pemain 1.';
-          online.rematchSent = false;
-          if (el.overModal) el.overModal.classList.remove('open');
-          if (el.playAgainBtn) {
-            el.playAgainBtn.disabled = false;
-            el.playAgainBtn.textContent = '⚔️ Duel Lagi';
-          }
-          if (el.overRematchStatus) {
-            el.overRematchStatus.classList.remove('visible', 'left');
-          }
-          deps.render();
-          fetch(online.dbUrl + '/rooms/' + encodeURIComponent(online.roomCode) + '.json', {
-            method: 'PUT',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              rev: fresh.rev,
-              guestJoined: true,
-              createdAt: data.createdAt || nowTs,
-              lastSeen: nowTs,
-              rematch_player: false,
-              rematch_enemy: false,
-              state: stripArtForSync(fresh)
-            })
-          }).finally(() => { rematchStarting = false; });
-        }
-      } else if (oppReady && !myReady && el.overRematchStatus) {
-        el.overRematchStatus.classList.remove('left');
-        el.overRematchStatus.classList.add('visible');
-        el.overRematchStatus.textContent = 'Lawan mengajak Duel Lagi! Tekan Duel Lagi untuk mulai.';
-      }
-    }
-
-    if ((data.rev || 0) > (curState.rev || 0)) {
-      const wasGameOver = !!curState.gameOver;
-      const prevHpMe = curState[mySideKey()].hp;
-      const prevHpOpp = curState[oppSideKey()].hp;
-      const nextState = restoreArtFromSync(data.state);
-      nextState.rev = data.rev;
-      if (wasGameOver && !nextState.gameOver) {
+  if (curState && curState.gameOver && !online.opponentLeft) {
+    const myReady = !!data['rematch_' + online.mySide];
+    const oppReady = !!data['rematch_' + oppSideKey()];
+    if (myReady && oppReady) {
+      if (online.mySide === 'player' && !rematchStarting) {
+        rematchStarting = true;
+        deps.startGame(true);
+        const fresh = deps.getState();
+        const nowTs = Date.now();
+        fresh.rev = (data.rev || 1) + 1;
+        fresh.turnStartedAt = nowTs;
+        fresh.banner = 'Duel Ulang dimulai! Giliran Pemain 1.';
         online.rematchSent = false;
-        online.opponentLeft = false;
-        rematchStarting = false;
         if (el.overModal) el.overModal.classList.remove('open');
         if (el.playAgainBtn) {
           el.playAgainBtn.disabled = false;
@@ -362,28 +356,115 @@ async function pollOnlineRoom() {
         if (el.overRematchStatus) {
           el.overRematchStatus.classList.remove('visible', 'left');
         }
-        deps.setState(nextState);
-        deps.clearSelection();
         deps.render();
-        return;
+        fetch(online.dbUrl + '/rooms/' + encodeURIComponent(online.roomCode) + '.json', {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            rev: fresh.rev,
+            guestJoined: true,
+            createdAt: data.createdAt || nowTs,
+            lastSeen: nowTs,
+            rematch_player: false,
+            rematch_enemy: false,
+            state: stripArtForSync(fresh)
+          })
+        }).finally(() => { rematchStarting = false; });
       }
-      if (!wasGameOver && nextState.gameOver) {
-        nextState.gameOver = false;
+    } else if (oppReady && !myReady && el.overRematchStatus) {
+      el.overRematchStatus.classList.remove('left');
+      el.overRematchStatus.classList.add('visible');
+      el.overRematchStatus.textContent = 'Lawan mengajak Duel Lagi! Tekan Duel Lagi untuk mulai.';
+    }
+  }
+
+  if ((data.rev || 0) > (curState.rev || 0)) {
+    const wasGameOver = !!curState.gameOver;
+    const prevHpMe = curState[mySideKey()].hp;
+    const prevHpOpp = curState[oppSideKey()].hp;
+    const nextState = restoreArtFromSync(data.state);
+    nextState.rev = data.rev;
+    if (wasGameOver && !nextState.gameOver) {
+      online.rematchSent = false;
+      online.opponentLeft = false;
+      rematchStarting = false;
+      if (el.overModal) el.overModal.classList.remove('open');
+      if (el.playAgainBtn) {
+        el.playAgainBtn.disabled = false;
+        el.playAgainBtn.textContent = '⚔️ Duel Lagi';
+      }
+      if (el.overRematchStatus) {
+        el.overRematchStatus.classList.remove('visible', 'left');
       }
       deps.setState(nextState);
       deps.clearSelection();
-      if (nextState[mySideKey()].hp < prevHpMe) {
-        deps.SFX.hit();
-        deps.floatNumber(el.playerCommander, '-' + (prevHpMe - nextState[mySideKey()].hp), 'dmg');
-      }
-      if (nextState[oppSideKey()].hp < prevHpOpp) {
-        deps.SFX.hit();
-        deps.floatNumber(el.enemyCommander, '-' + (prevHpOpp - nextState[oppSideKey()].hp), 'dmg');
-      }
-      deps.checkWinCondition();
       deps.render();
+      return;
     }
+    if (!wasGameOver && nextState.gameOver) {
+      nextState.gameOver = false;
+    }
+    deps.setState(nextState);
+    deps.clearSelection();
+    if (nextState[mySideKey()].hp < prevHpMe) {
+      deps.SFX.hit();
+      deps.floatNumber(el.playerCommander, '-' + (prevHpMe - nextState[mySideKey()].hp), 'dmg');
+    }
+    if (nextState[oppSideKey()].hp < prevHpOpp) {
+      deps.SFX.hit();
+      deps.floatNumber(el.enemyCommander, '-' + (prevHpOpp - nextState[oppSideKey()].hp), 'dmg');
+    }
+    deps.checkWinCondition();
+    deps.render();
+  }
+}
+
+async function pollOnlineRoom() {
+  if (!online.active || !online.dbUrl || !online.roomCode) return;
+  try {
+    sendHeartbeat();
+    const res = await fetch(online.dbUrl + '/rooms/' + encodeURIComponent(online.roomCode) + '.json');
+    if (!res.ok) return;
+    const data = await res.json();
+    handleRoomSnapshot(data);
   } catch (err) {}
+}
+
+function startOnlineSync() {
+  stopOnlinePolling();
+  heartbeatTimer = setInterval(sendHeartbeat, HEARTBEAT_INTERVAL_MS);
+
+  if (typeof EventSource === 'undefined') {
+    online.pollTimer = setInterval(pollOnlineRoom, 850);
+    return;
+  }
+
+  const url = online.dbUrl + '/rooms/' + encodeURIComponent(online.roomCode) + '.json';
+  eventSource = new EventSource(url);
+
+  eventSource.addEventListener('put', (e) => {
+    try {
+      const msg = JSON.parse(e.data);
+      roomCache = applySsePatch(roomCache, msg.path, msg.data, false);
+      handleRoomSnapshot(roomCache);
+    } catch {}
+  });
+
+  eventSource.addEventListener('patch', (e) => {
+    try {
+      const msg = JSON.parse(e.data);
+      roomCache = applySsePatch(roomCache, msg.path, msg.data, true);
+      handleRoomSnapshot(roomCache);
+    } catch {}
+  });
+
+  eventSource.onerror = () => {
+    // Jika koneksi SSE gagal/putus permanen (readyState === CLOSED), fallback ke polling
+    if (eventSource && eventSource.readyState === EventSource.CLOSED && online.active && !online.pollTimer) {
+      eventSource = null;
+      online.pollTimer = setInterval(pollOnlineRoom, 850);
+    }
+  };
 }
 
 export async function createOnlineRoom() {
@@ -430,8 +511,7 @@ export async function createOnlineRoom() {
     el.hostRoomCode.textContent = code;
     el.activeRoomCode.textContent = code;
     setOnlineStatus('Menunggu teman bergabung ke Room ' + code + '...', false, 'host');
-    stopOnlinePolling();
-    online.pollTimer = setInterval(pollOnlineRoom, 850);
+    startOnlineSync();
   } catch (err) {
     online.active = false;
     online.roomCode = '';
@@ -575,8 +655,7 @@ export async function joinOnlineRoom(overrideCode) {
     if (el.onlineTimerPill) el.onlineTimerPill.classList.add('visible');
     el.homeScreen.classList.add('hidden');
     el.onlineModal.classList.remove('open');
-    stopOnlinePolling();
-    online.pollTimer = setInterval(pollOnlineRoom, 850);
+    startOnlineSync();
     deps.render();
   } catch (err) {
     setOnlineStatus('Gagal bergabung (' + err.message + '). Cek koneksi internetmu.', true, 'join');
