@@ -9,7 +9,7 @@ import {
   online, initOnline, mySideKey, oppSideKey, showOnlineView, setOnlineStatus,
   stopOnlinePolling, pushOnlineState, createOnlineRoom, cancelHostRoom,
   fetchActiveRooms, joinOnlineRoom, copyInviteLink, leaveOnlineMode,
-  TURN_DURATION_SEC, resignOnlineMatch, sendOnlineEmote
+  TURN_DURATION_SEC, notifyOnlineLeft, requestOnlineRematch, sendOnlineEmote
 } from './online.js';
 import { clearBotTimers, runBotTurnStep } from './bot.js';
 
@@ -108,6 +108,7 @@ const el = {
   overStatTurns: document.getElementById('overStatTurns'),
   overStatHp: document.getElementById('overStatHp'),
   overStatWins: document.getElementById('overStatWins'),
+  overRematchStatus: document.getElementById('overRematchStatus'),
   overHomeBtn: document.getElementById('overHomeBtn'),
   playAgainBtn: document.getElementById('playAgainBtn')
 };
@@ -384,6 +385,19 @@ function showOutcomeModal(isWin, oppLabel, customDesc = '') {
   el.overStatTurns.textContent = String(state.turnNumber);
   el.overStatHp.textContent = Math.max(0, state[me].hp) + ' HP';
   el.overStatWins.textContent = String(totalWins);
+
+  if (online.active && online.opponentLeft) {
+    el.playAgainBtn.disabled = true;
+    el.playAgainBtn.textContent = 'Lawan Sudah Keluar';
+    el.overRematchStatus.classList.add('visible', 'left');
+    el.overRematchStatus.textContent = 'Lawan sudah meninggalkan room.';
+  } else {
+    el.playAgainBtn.disabled = false;
+    el.playAgainBtn.textContent = '⚔️ Duel Lagi';
+    el.overRematchStatus.classList.remove('visible', 'left');
+    el.overRematchStatus.textContent = '';
+  }
+
   el.overModal.classList.add('open');
 }
 
@@ -768,7 +782,14 @@ el.musicVolumeRange.addEventListener('input', (e) => {
   el.musicVolumeVal.textContent = pct + '%';
 });
 
-el.playAgainBtn.addEventListener('click', () => { ensureAudio(); startGame(); });
+el.playAgainBtn.addEventListener('click', () => {
+  ensureAudio();
+  if (online.active && online.connected) {
+    requestOnlineRematch();
+    return;
+  }
+  startGame(false);
+});
 
 document.addEventListener('keydown', (e) => {
   if (el.rulesModal.classList.contains('open')) {
@@ -1193,11 +1214,13 @@ function goToHome() {
   el.confirmHomeModal.classList.remove('open');
   el.overModal.classList.remove('open');
   if (online.active) {
-    resignOnlineMatch();
+    notifyOnlineLeft();
     stopOnlinePolling();
     online.active = false;
     online.roomCode = '';
     online.connected = false;
+    online.rematchSent = false;
+    online.opponentLeft = false;
     el.roomPillBar.classList.remove('visible');
     el.emoteWrap.classList.remove('visible');
     el.emoteMenu.classList.remove('open');

@@ -11,12 +11,15 @@ export const online = {
   roomCode: '',
   mySide: 'player',
   pollTimer: null,
-  connected: false
+  connected: false,
+  rematchSent: false,
+  opponentLeft: false
 };
 
 let deps = {};
 let lastHeartbeatAt = 0;
 let lastEmoteAt = 0;
+let rematchStarting = false;
 
 export function showEmoteBubble(anchorEl, text) {
   if (!anchorEl || !text) return;
@@ -37,8 +40,45 @@ export function resignOnlineMatch() {
   fetch(online.dbUrl + '/rooms/' + encodeURIComponent(online.roomCode) + '.json', {
     method: 'PATCH',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ resignedBy: online.mySide, lastSeen: Date.now() }),
+    body: JSON.stringify({ resignedBy: online.mySide, leftBy: online.mySide, lastSeen: Date.now() }),
     keepalive: true
+  }).catch(() => {});
+}
+
+export function notifyOnlineLeft() {
+  if (!online.active || !online.connected || !online.dbUrl || !online.roomCode) return;
+  const st = deps.getState ? deps.getState() : null;
+  const body = (st && !st.gameOver)
+    ? { resignedBy: online.mySide, leftBy: online.mySide, lastSeen: Date.now() }
+    : { leftBy: online.mySide, ['rematch_' + online.mySide]: false, lastSeen: Date.now() };
+  fetch(online.dbUrl + '/rooms/' + encodeURIComponent(online.roomCode) + '.json', {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+    keepalive: true
+  }).catch(() => {});
+}
+
+export function requestOnlineRematch() {
+  if (!online.active || !online.connected || online.opponentLeft || online.rematchSent) return;
+  const { el } = deps;
+  online.rematchSent = true;
+  if (el && el.playAgainBtn) {
+    el.playAgainBtn.disabled = true;
+    el.playAgainBtn.textContent = '⏳ Menunggu Lawan...';
+  }
+  if (el && el.overRematchStatus) {
+    el.overRematchStatus.classList.remove('left');
+    el.overRematchStatus.classList.add('visible');
+    el.overRematchStatus.textContent = 'Menunggu lawan menyetujui Duel Lagi...';
+  }
+  fetch(online.dbUrl + '/rooms/' + encodeURIComponent(online.roomCode) + '.json', {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      ['rematch_' + online.mySide]: true,
+      lastSeen: Date.now()
+    })
   }).catch(() => {});
 }
 
@@ -79,7 +119,7 @@ window.addEventListener('pagehide', () => {
   if (!online.connected && online.mySide === 'player') {
     deleteRoom(online.roomCode, online.dbUrl, true);
   } else if (online.connected) {
-    resignOnlineMatch();
+    notifyOnlineLeft();
   }
 });
 
@@ -241,17 +281,95 @@ async function pollOnlineRoom() {
     }
 
     const curState = deps.getState();
+    const oppLeft = (data.leftBy && data.leftBy !== online.mySide) || (data.resignedBy && data.resignedBy !== online.mySide);
+    if (oppLeft && !online.opponentLeft) {
+      online.opponentLeft = true;
+      if (el.playAgainBtn) {
+        el.playAgainBtn.disabled = true;
+        el.playAgainBtn.textContent = 'Lawan Sudah Keluar';
+      }
+      if (el.overRematchStatus) {
+        el.overRematchStatus.classList.add('visible', 'left');
+        el.overRematchStatus.textContent = 'Lawan sudah meninggalkan room.';
+      }
+    }
+
     if (data.resignedBy && data.resignedBy !== online.mySide && curState && !curState.gameOver) {
       curState[oppSideKey()].hp = 0;
       deps.checkWinCondition('Lawan Online menyerah dan meninggalkan arena!');
       deps.render();
       return;
     }
+
+    if (curState && curState.gameOver && !online.opponentLeft) {
+      const myReady = !!data['rematch_' + online.mySide];
+      const oppReady = !!data['rematch_' + oppSideKey()];
+      if (myReady && oppReady) {
+        if (online.mySide === 'player' && !rematchStarting) {
+          rematchStarting = true;
+          deps.startGame(true);
+          const fresh = deps.getState();
+          const nowTs = Date.now();
+          fresh.rev = (data.rev || 1) + 1;
+          fresh.turnStartedAt = nowTs;
+          fresh.banner = 'Duel Ulang dimulai! Giliran Pemain 1.';
+          online.rematchSent = false;
+          if (el.overModal) el.overModal.classList.remove('open');
+          if (el.playAgainBtn) {
+            el.playAgainBtn.disabled = false;
+            el.playAgainBtn.textContent = '⚔️ Duel Lagi';
+          }
+          if (el.overRematchStatus) {
+            el.overRematchStatus.classList.remove('visible', 'left');
+          }
+          deps.render();
+          fetch(online.dbUrl + '/rooms/' + encodeURIComponent(online.roomCode) + '.json', {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              rev: fresh.rev,
+              guestJoined: true,
+              createdAt: data.createdAt || nowTs,
+              lastSeen: nowTs,
+              rematch_player: false,
+              rematch_enemy: false,
+              state: stripArtForSync(fresh)
+            })
+          }).finally(() => { rematchStarting = false; });
+        }
+      } else if (oppReady && !myReady && el.overRematchStatus) {
+        el.overRematchStatus.classList.remove('left');
+        el.overRematchStatus.classList.add('visible');
+        el.overRematchStatus.textContent = 'Lawan mengajak Duel Lagi! Tekan Duel Lagi untuk mulai.';
+      }
+    }
+
     if ((data.rev || 0) > (curState.rev || 0)) {
+      const wasGameOver = !!curState.gameOver;
       const prevHpMe = curState[mySideKey()].hp;
       const prevHpOpp = curState[oppSideKey()].hp;
       const nextState = restoreArtFromSync(data.state);
       nextState.rev = data.rev;
+      if (wasGameOver && !nextState.gameOver) {
+        online.rematchSent = false;
+        online.opponentLeft = false;
+        rematchStarting = false;
+        if (el.overModal) el.overModal.classList.remove('open');
+        if (el.playAgainBtn) {
+          el.playAgainBtn.disabled = false;
+          el.playAgainBtn.textContent = '⚔️ Duel Lagi';
+        }
+        if (el.overRematchStatus) {
+          el.overRematchStatus.classList.remove('visible', 'left');
+        }
+        deps.setState(nextState);
+        deps.clearSelection();
+        deps.render();
+        return;
+      }
+      if (!wasGameOver && nextState.gameOver) {
+        nextState.gameOver = false;
+      }
       deps.setState(nextState);
       deps.clearSelection();
       if (nextState[mySideKey()].hp < prevHpMe) {
@@ -282,6 +400,9 @@ export async function createOnlineRoom() {
   online.roomCode = code;
   online.mySide = 'player';
   online.connected = false;
+  online.rematchSent = false;
+  online.opponentLeft = false;
+  rematchStarting = false;
   lastEmoteAt = Date.now();
 
   deps.startGame(true);
@@ -421,6 +542,9 @@ export async function joinOnlineRoom(overrideCode) {
     online.roomCode = code;
     online.mySide = 'enemy';
     online.connected = true;
+    online.rematchSent = false;
+    online.opponentLeft = false;
+    rematchStarting = false;
 
     const joinNow = Date.now();
     lastHeartbeatAt = joinNow;
@@ -481,12 +605,15 @@ export function copyInviteLink() {
 
 export function leaveOnlineMode() {
   const { el } = deps;
-  resignOnlineMatch();
+  notifyOnlineLeft();
   stopOnlinePolling();
   online.active = false;
   online.roomCode = '';
   online.mySide = 'player';
   online.connected = false;
+  online.rematchSent = false;
+  online.opponentLeft = false;
+  rematchStarting = false;
   el.roomPillBar.classList.remove('visible');
   if (el.emoteWrap) el.emoteWrap.classList.remove('visible');
   if (el.emoteMenu) el.emoteMenu.classList.remove('open');

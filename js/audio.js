@@ -2,7 +2,7 @@ const MOOD_LABELS = ['Tenang', 'Taktis', 'Sengit', 'Kritis'];
 
 const SFX_VOL_KEY = 'duel_pahlawan_sfx_vol';
 const MUSIC_VOL_KEY = 'duel_pahlawan_music_vol';
-const BASE_MUSIC_GAIN = 1.35;
+const BASE_MUSIC_GAIN = 0.95;
 
 function loadVolume(key, fallback = 1) {
   try {
