@@ -1,9 +1,14 @@
 import { HERO_ART, CARD_TEMPLATES, MAX_HP, MAX_BOARD, MAX_HAND } from './data.js';
-import { initAudio, ensureAudio, SFX, MusicEngine, isSoundEnabled, setSoundEnabled, isMusicEnabled } from './audio.js';
+import {
+  initAudio, ensureAudio, SFX, MusicEngine,
+  isSoundEnabled, isMusicEnabled,
+  getSfxVolume, setSfxVolume, getMusicVolume, setMusicVolume
+} from './audio.js';
 import { initFx, resizeCanvas, burstElement, floatNumber } from './fx.js';
 import {
-  online, initOnline, mySideKey, oppSideKey, setOnlineStatus,
-  stopOnlinePolling, pushOnlineState, createOnlineRoom, joinOnlineRoom, leaveOnlineMode
+  online, initOnline, mySideKey, oppSideKey, showOnlineView, setOnlineStatus,
+  stopOnlinePolling, pushOnlineState, createOnlineRoom, cancelHostRoom,
+  fetchActiveRooms, joinOnlineRoom, copyInviteLink, leaveOnlineMode
 } from './online.js';
 import { clearBotTimers, runBotTurnStep } from './bot.js';
 
@@ -28,26 +33,44 @@ const el = {
   homeScreen: document.getElementById('homeScreen'),
   homeWinsChip: document.getElementById('homeWinsChip'),
   playBotBtn: document.getElementById('playBotBtn'),
-  homeMusicBtn: document.getElementById('homeMusicBtn'),
+  homeSettingsBtn: document.getElementById('homeSettingsBtn'),
   homeBtn: document.getElementById('homeBtn'),
   roomPillBar: document.getElementById('roomPillBar'),
   onlineBtn: document.getElementById('onlineBtn'),
   enemyNameText: document.getElementById('enemyNameText'),
   playerNameText: document.getElementById('playerNameText'),
   onlineModal: document.getElementById('onlineModal'),
-  roomCodeInput: document.getElementById('roomCodeInput'),
-  createRoomBtn: document.getElementById('createRoomBtn'),
-  joinRoomBtn: document.getElementById('joinRoomBtn'),
-  roomCodeBox: document.getElementById('roomCodeBox'),
-  activeRoomCode: document.getElementById('activeRoomCode'),
+  onlineViewChoice: document.getElementById('onlineViewChoice'),
+  chooseCreateBtn: document.getElementById('chooseCreateBtn'),
+  chooseJoinBtn: document.getElementById('chooseJoinBtn'),
+  onlineViewHost: document.getElementById('onlineViewHost'),
+  hostRoomCode: document.getElementById('hostRoomCode'),
   copyInviteBtn: document.getElementById('copyInviteBtn'),
-  onlineStatus: document.getElementById('onlineStatus'),
+  hostStatus: document.getElementById('hostStatus'),
+  cancelHostBtn: document.getElementById('cancelHostBtn'),
+  onlineViewJoin: document.getElementById('onlineViewJoin'),
+  roomCodeInput: document.getElementById('roomCodeInput'),
+  joinRoomBtn: document.getElementById('joinRoomBtn'),
+  refreshRoomsBtn: document.getElementById('refreshRoomsBtn'),
+  roomList: document.getElementById('roomList'),
+  joinStatus: document.getElementById('joinStatus'),
+  backFromJoinBtn: document.getElementById('backFromJoinBtn'),
+  onlineViewActive: document.getElementById('onlineViewActive'),
+  activeRoomCode: document.getElementById('activeRoomCode'),
+  copyInviteActiveBtn: document.getElementById('copyInviteActiveBtn'),
+  activeOnlineStatus: document.getElementById('activeOnlineStatus'),
   leaveOnlineBtn: document.getElementById('leaveOnlineBtn'),
+  closeActiveOnlineBtn: document.getElementById('closeActiveOnlineBtn'),
+  onlineChoiceFooter: document.getElementById('onlineChoiceFooter'),
   closeOnlineBtn: document.getElementById('closeOnlineBtn'),
-  musicBtn: document.getElementById('musicBtn'),
-  soundBtn: document.getElementById('soundBtn'),
   rulesBtn: document.getElementById('rulesBtn'),
-  restartBtn: document.getElementById('restartBtn'),
+  settingsBtn: document.getElementById('settingsBtn'),
+  settingsModal: document.getElementById('settingsModal'),
+  closeSettingsBtn: document.getElementById('closeSettingsBtn'),
+  sfxVolumeRange: document.getElementById('sfxVolumeRange'),
+  sfxVolumeVal: document.getElementById('sfxVolumeVal'),
+  musicVolumeRange: document.getElementById('musicVolumeRange'),
+  musicVolumeVal: document.getElementById('musicVolumeVal'),
   enemyCommander: document.getElementById('enemyCommander'),
   enemyHpBar: document.getElementById('enemyHpBar'),
   enemyHpText: document.getElementById('enemyHpText'),
@@ -65,13 +88,22 @@ const el = {
   playerDeckInfo: document.getElementById('playerDeckInfo'),
   playerHand: document.getElementById('playerHand'),
   skillBtn: document.getElementById('skillBtn'),
-  cancelTargetBtn: document.getElementById('cancelTargetBtn'),
   endTurnBtn: document.getElementById('endTurnBtn'),
   rulesModal: document.getElementById('rulesModal'),
   closeRulesBtn: document.getElementById('closeRulesBtn'),
+  confirmHomeModal: document.getElementById('confirmHomeModal'),
+  confirmHomeDesc: document.getElementById('confirmHomeDesc'),
+  cancelLeaveHomeBtn: document.getElementById('cancelLeaveHomeBtn'),
+  confirmLeaveHomeBtn: document.getElementById('confirmLeaveHomeBtn'),
   overModal: document.getElementById('overModal'),
+  overEmblem: document.getElementById('overEmblem'),
+  overBadge: document.getElementById('overBadge'),
   overTitle: document.getElementById('overTitle'),
   overDesc: document.getElementById('overDesc'),
+  overStatTurns: document.getElementById('overStatTurns'),
+  overStatHp: document.getElementById('overStatHp'),
+  overStatWins: document.getElementById('overStatWins'),
+  overHomeBtn: document.getElementById('overHomeBtn'),
   playAgainBtn: document.getElementById('playAgainBtn')
 };
 
@@ -334,6 +366,22 @@ function cleanupDeadUnits() {
   }
 }
 
+function showOutcomeModal(isWin, oppLabel) {
+  const me = mySideKey();
+  el.overModal.classList.toggle('is-win', isWin);
+  el.overModal.classList.toggle('is-lose', !isWin);
+  el.overEmblem.textContent = isWin ? '🏆' : '💀';
+  el.overBadge.textContent = isWin ? 'VICTORY' : 'DEFEAT';
+  el.overTitle.textContent = isWin ? 'Kemenangan Mutlak!' : 'Kamu Terkalahkan';
+  el.overDesc.textContent = isWin
+    ? 'Kamu berhasil menaklukkan ' + oppLabel + ' di arena!'
+    : oppLabel + ' berhasil menembus pertahananmu. Coba strategi baru!';
+  el.overStatTurns.textContent = String(state.turnNumber);
+  el.overStatHp.textContent = Math.max(0, state[me].hp) + ' HP';
+  el.overStatWins.textContent = String(totalWins);
+  el.overModal.classList.add('open');
+}
+
 function checkWinCondition() {
   if (state.gameOver) return;
   const me = mySideKey();
@@ -347,18 +395,14 @@ function checkWinCondition() {
     SFX.win();
     MusicEngine.playOutcomeCadence(true);
     burstElement(el.enemyCommander, ['#fde047', '#22c55e', '#38bdf8', '#f97316'], 55);
-    el.overTitle.textContent = 'Kemenangan Mutlak! 🏆';
-    el.overDesc.textContent = 'Kamu berhasil mengalahkan ' + oppLabel + ' dalam ' + state.turnNumber + ' giliran! Total kemenanganmu sekarang: ' + totalWins + '.';
-    el.overModal.classList.add('open');
+    showOutcomeModal(true, oppLabel);
   } else if (state[me].hp <= 0) {
     state.gameOver = true;
     clearBotTimers();
     SFX.lose();
     MusicEngine.playOutcomeCadence(false);
     burstElement(el.playerCommander, ['#ef4444', '#a855f7', '#94a3b8'], 45);
-    el.overTitle.textContent = 'Kamu Terkalahkan 💀';
-    el.overDesc.textContent = oppLabel + ' menembus pertahananmu di giliran ' + state.turnNumber + '. Atur strategi Tameng dan Sihir untuk membalas!';
-    el.overModal.classList.add('open');
+    showOutcomeModal(false, oppLabel);
   }
 }
 
@@ -607,7 +651,10 @@ el.skillBtn.addEventListener('click', () => {
   if (online.active) pushOnlineState();
 });
 
-el.cancelTargetBtn.addEventListener('click', () => {
+document.addEventListener('click', (e) => {
+  if (suppressNextClick) return;
+  if (!state.selectedAttackerId && !state.pendingSpellId) return;
+  if (e.target.closest('.unit-card, #enemyCommander, #playerCommander, .hand-card, button, .modal-backdrop')) return;
   clearSelection();
   setBanner('Pemilihan target dibatalkan.');
   render();
@@ -616,15 +663,6 @@ el.cancelTargetBtn.addEventListener('click', () => {
 el.endTurnBtn.addEventListener('click', () => {
   ensureAudio();
   endPlayerTurn();
-});
-
-el.musicBtn.addEventListener('click', () => MusicEngine.setEnabled(!isMusicEnabled()));
-
-el.soundBtn.addEventListener('click', () => {
-  const next = !isSoundEnabled();
-  setSoundEnabled(next);
-  el.soundBtn.textContent = next ? 'Suara: Nyala' : 'Suara: Bisu';
-  if (next) { ensureAudio(); SFX.turn(); }
 });
 
 el.rulesBtn.addEventListener('click', () => {
@@ -643,12 +681,63 @@ el.rulesModal.addEventListener('click', (e) => {
   }
 });
 
-el.restartBtn.addEventListener('click', () => { ensureAudio(); startGame(); });
+function syncSettingsUI() {
+  const sfxPct = Math.round(getSfxVolume() * 100);
+  const musicPct = Math.round(getMusicVolume() * 100);
+  if (el.sfxVolumeRange) el.sfxVolumeRange.value = String(sfxPct);
+  if (el.sfxVolumeVal) el.sfxVolumeVal.textContent = sfxPct + '%';
+  if (el.musicVolumeRange) el.musicVolumeRange.value = String(musicPct);
+  if (el.musicVolumeVal) el.musicVolumeVal.textContent = musicPct + '%';
+}
+
+syncSettingsUI();
+
+function openSettingsModal() {
+  ensureAudio();
+  syncSettingsUI();
+  el.settingsModal.classList.add('open');
+}
+
+el.settingsBtn.addEventListener('click', openSettingsModal);
+el.closeSettingsBtn.addEventListener('click', () => {
+  el.settingsModal.classList.remove('open');
+});
+el.settingsModal.addEventListener('click', (e) => {
+  if (e.target === el.settingsModal) el.settingsModal.classList.remove('open');
+});
+
+el.sfxVolumeRange.addEventListener('input', (e) => {
+  const pct = Number(e.target.value);
+  setSfxVolume(pct / 100);
+  el.sfxVolumeVal.textContent = pct + '%';
+});
+el.sfxVolumeRange.addEventListener('change', () => {
+  if (isSoundEnabled()) {
+    ensureAudio();
+    SFX.turn();
+  }
+});
+
+el.musicVolumeRange.addEventListener('input', (e) => {
+  const pct = Number(e.target.value);
+  ensureAudio();
+  setMusicVolume(pct / 100);
+  el.musicVolumeVal.textContent = pct + '%';
+});
+
 el.playAgainBtn.addEventListener('click', () => { ensureAudio(); startGame(); });
 
 document.addEventListener('keydown', (e) => {
   if (el.rulesModal.classList.contains('open')) {
     if (e.key === 'Escape') el.rulesModal.classList.remove('open');
+    return;
+  }
+  if (el.settingsModal.classList.contains('open')) {
+    if (e.key === 'Escape') el.settingsModal.classList.remove('open');
+    return;
+  }
+  if (el.confirmHomeModal.classList.contains('open')) {
+    if (e.key === 'Escape') el.confirmHomeModal.classList.remove('open');
     return;
   }
   if (el.overModal.classList.contains('open')) return;
@@ -668,6 +757,7 @@ function cleanupDragVisuals() {
   if (dragState && dragState.ghostEl) dragState.ghostEl.remove();
   if (dragState && dragState.sourceEl) dragState.sourceEl.classList.remove('dragging');
   el.playerBoard.classList.remove('drop-ready', 'drop-hover');
+  el.playerHand.classList.remove('is-dragging');
   dragState = null;
 }
 
@@ -675,7 +765,7 @@ window.addEventListener('dragstart', (e) => e.preventDefault());
 
 function startCardDrag(e, card, sourceEl) {
   if (e.button !== undefined && e.button !== 0) return;
-  e.preventDefault();
+  if (e.pointerType !== 'touch') e.preventDefault();
   const me = mySideKey();
   if (state.gameOver || state.activeSide !== me) return;
   if (online.active && !online.connected) return;
@@ -686,6 +776,8 @@ function startCardDrag(e, card, sourceEl) {
   const rect = sourceEl.getBoundingClientRect();
   dragState = {
     mode: card.kind === 'hero' ? 'summon' : 'spell',
+    isHandCard: true,
+    pointerType: e.pointerType || 'mouse',
     card, sourceEl, ghostEl: null, pointerId: e.pointerId,
     downX: e.clientX, downY: e.clientY,
     startX: rect.left + rect.width / 2, startY: rect.top + rect.height / 2,
@@ -706,6 +798,8 @@ function startUnitDrag(e, unit, sourceEl) {
   const rect = sourceEl.getBoundingClientRect();
   dragState = {
     mode: 'attack',
+    isHandCard: false,
+    pointerType: e.pointerType || 'mouse',
     unit, sourceEl, ghostEl: null, pointerId: e.pointerId,
     downX: e.clientX, downY: e.clientY,
     startX: rect.left + rect.width / 2, startY: rect.top + rect.height / 2,
@@ -738,13 +832,27 @@ function findDropTarget(x, y) {
 }
 
 window.addEventListener('pointermove', (e) => {
-  if (!dragState) return;
+  if (!dragState || e.pointerId !== dragState.pointerId) return;
   dragState.curX = e.clientX;
   dragState.curY = e.clientY;
 
   if (!dragState.active) {
-    const dist = Math.hypot(e.clientX - dragState.downX, e.clientY - dragState.downY);
-    if (dist < 8) return;
+    const dx = e.clientX - dragState.downX;
+    const dy = e.clientY - dragState.downY;
+    const dist = Math.hypot(dx, dy);
+
+    if (dragState.isHandCard && dragState.pointerType === 'touch') {
+      if (dist < 10) return;
+      // Geser kiri/kanan (atau ke bawah) -> biarkan browser scroll daftar kartu
+      if (Math.abs(dx) > Math.abs(dy) || dy >= 0) {
+        cleanupDragVisuals();
+        return;
+      }
+      el.playerHand.classList.add('is-dragging');
+    } else if (dist < 8) {
+      return;
+    }
+
     dragState.active = true;
     suppressNextClick = true;
 
@@ -782,7 +890,7 @@ window.addEventListener('pointermove', (e) => {
 });
 
 window.addEventListener('pointerup', (e) => {
-  if (!dragState) return;
+  if (!dragState || e.pointerId !== dragState.pointerId) return;
   const ds = dragState;
   const wasActive = ds.active;
   cleanupDragVisuals();
@@ -851,8 +959,8 @@ window.addEventListener('pointerup', (e) => {
   }
 });
 
-window.addEventListener('pointercancel', () => {
-  if (!dragState) return;
+window.addEventListener('pointercancel', (e) => {
+  if (!dragState || e.pointerId !== dragState.pointerId) return;
   const wasActive = dragState.active;
   cleanupDragVisuals();
   if (wasActive) {
@@ -975,18 +1083,10 @@ function render() {
   el.playerCommander.classList.toggle('heal-targetable', !!playerCmdHeal);
 
   el.enemyBoard.innerHTML = '';
-  if (e.board.length === 0) {
-    el.enemyBoard.innerHTML = '<div class="empty-board-hint">Arena musuh kosong — serang langsung Komandannya!</div>';
-  } else {
-    e.board.forEach(u => el.enemyBoard.appendChild(buildUnitEl(u, 'enemy')));
-  }
+  e.board.forEach(u => el.enemyBoard.appendChild(buildUnitEl(u, 'enemy')));
 
   el.playerBoard.innerHTML = '';
-  if (p.board.length === 0) {
-    el.playerBoard.innerHTML = '<div class="empty-board-hint">Seret atau klik kartu pahlawan di bawah ke arena ini</div>';
-  } else {
-    p.board.forEach(u => el.playerBoard.appendChild(buildUnitEl(u, 'player')));
-  }
+  p.board.forEach(u => el.playerBoard.appendChild(buildUnitEl(u, 'player')));
 
   el.playerHand.innerHTML = '';
   p.hand.forEach(card => {
@@ -1024,7 +1124,6 @@ function render() {
   el.skillBtn.disabled = !isMyTurn || p.skillUsed || p.mana < 2;
   el.skillBtn.textContent = p.skillUsed ? '⚡ Sinar (Terpakai)' : '⚡ Sinar (2💎)';
   el.endTurnBtn.disabled = !isMyTurn;
-  el.cancelTargetBtn.style.display = (state.selectedAttackerId || state.pendingSpellId) ? 'inline-flex' : 'none';
   MusicEngine.syncToGameState();
 }
 
@@ -1046,59 +1145,106 @@ el.playBotBtn.addEventListener('click', () => {
   startGame(false);
 });
 
-el.homeBtn.addEventListener('click', () => {
+function goToHome() {
   ensureAudio();
+  el.confirmHomeModal.classList.remove('open');
+  el.overModal.classList.remove('open');
   if (online.active) {
     stopOnlinePolling();
     online.active = false;
     online.roomCode = '';
     online.connected = false;
-    el.roomCodeBox.style.display = 'none';
-    el.leaveOnlineBtn.style.display = 'none';
     el.roomPillBar.classList.remove('visible');
   }
   clearBotTimers();
   el.homeScreen.classList.remove('hidden');
   MusicEngine.syncToGameState();
-});
+}
 
-el.homeMusicBtn.addEventListener('click', () => MusicEngine.setEnabled(!isMusicEnabled()));
+el.homeBtn.addEventListener('click', () => {
+  ensureAudio();
+  if (state.gameOver) {
+    goToHome();
+    return;
+  }
+  el.confirmHomeDesc.textContent = online.active
+    ? 'Kamu akan keluar dari room online dan pertandingan saat ini akan dihentikan.'
+    : 'Pertandingan yang sedang berlangsung akan berakhir dan progres duel ini tidak disimpan.';
+  el.confirmHomeModal.classList.add('open');
+});
+el.cancelLeaveHomeBtn.addEventListener('click', () => el.confirmHomeModal.classList.remove('open'));
+el.confirmLeaveHomeBtn.addEventListener('click', goToHome);
+el.confirmHomeModal.addEventListener('click', (e) => {
+  if (e.target === el.confirmHomeModal) el.confirmHomeModal.classList.remove('open');
+});
+el.overHomeBtn.addEventListener('click', goToHome);
+
+el.homeSettingsBtn.addEventListener('click', openSettingsModal);
 
 el.roomPillBar.addEventListener('click', () => {
   ensureAudio();
+  showOnlineView('active');
   el.onlineModal.classList.add('open');
+  MusicEngine.syncToGameState();
 });
 
 el.onlineBtn.addEventListener('click', () => {
   ensureAudio();
+  if (online.active && online.connected) {
+    showOnlineView('active');
+  } else if (online.active) {
+    showOnlineView('host');
+  } else {
+    showOnlineView('choice');
+  }
   el.onlineModal.classList.add('open');
+  MusicEngine.syncToGameState();
 });
 
-el.closeOnlineBtn.addEventListener('click', () => el.onlineModal.classList.remove('open'));
-el.onlineModal.addEventListener('click', (e) => {
-  if (e.target === el.onlineModal) el.onlineModal.classList.remove('open');
+el.chooseCreateBtn.addEventListener('click', () => {
+  ensureAudio();
+  createOnlineRoom();
 });
-el.createRoomBtn.addEventListener('click', createOnlineRoom);
-el.joinRoomBtn.addEventListener('click', joinOnlineRoom);
+
+el.chooseJoinBtn.addEventListener('click', () => {
+  ensureAudio();
+  showOnlineView('join');
+  fetchActiveRooms();
+});
+
+el.cancelHostBtn.addEventListener('click', () => {
+  ensureAudio();
+  cancelHostRoom();
+});
+
+el.backFromJoinBtn.addEventListener('click', () => {
+  showOnlineView('choice');
+});
+
+el.refreshRoomsBtn.addEventListener('click', () => {
+  ensureAudio();
+  fetchActiveRooms();
+});
+
+el.joinRoomBtn.addEventListener('click', () => {
+  ensureAudio();
+  joinOnlineRoom();
+});
+
+el.copyInviteBtn.addEventListener('click', copyInviteLink);
+el.copyInviteActiveBtn.addEventListener('click', copyInviteLink);
 el.leaveOnlineBtn.addEventListener('click', leaveOnlineMode);
 
-el.copyInviteBtn.addEventListener('click', () => {
-  const base = window.location.href.split('?')[0];
-  const invite = base + '?room=' + encodeURIComponent(online.roomCode);
-  if (navigator.clipboard && navigator.clipboard.writeText) {
-    navigator.clipboard.writeText(invite).then(() => {
-      setOnlineStatus('Link undangan disalin! Kirim ke temanmu.');
-    }).catch(() => {
-      setOnlineStatus('Kode Room: ' + online.roomCode + ' — kirim kode ini ke temanmu.');
-    });
-  } else {
-    const ta = document.createElement('textarea');
-    ta.value = invite;
-    document.body.appendChild(ta);
-    ta.select();
-    try { document.execCommand('copy'); } catch (e) {}
-    ta.remove();
-    setOnlineStatus('Link undangan disalin! Kirim ke temanmu.');
+function closeOnlineModal() {
+  el.onlineModal.classList.remove('open');
+  MusicEngine.syncToGameState();
+}
+
+el.closeOnlineBtn.addEventListener('click', closeOnlineModal);
+el.closeActiveOnlineBtn.addEventListener('click', closeOnlineModal);
+el.onlineModal.addEventListener('click', (e) => {
+  if (e.target === el.onlineModal && el.onlineViewHost.style.display === 'none') {
+    closeOnlineModal();
   }
 });
 
@@ -1111,8 +1257,10 @@ window.addEventListener('load', () => {
     const room = params.get('room');
     if (room) {
       el.roomCodeInput.value = room.toUpperCase();
+      showOnlineView('join');
       el.onlineModal.classList.add('open');
-      setOnlineStatus('Link undangan terdeteksi! Klik "Gabung" untuk masuk ke Room ' + room.toUpperCase() + '.');
+      fetchActiveRooms();
+      setOnlineStatus('Link undangan terdeteksi! Klik "Gabung" untuk masuk ke Room ' + room.toUpperCase() + '.', false, 'join');
     }
   } catch (e) {}
 });

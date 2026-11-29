@@ -36,7 +36,7 @@
         <button class="btn btn-online home-btn-lg" id="onlineBtn" type="button">🌐 Online 1v1</button>
         <div class="home-row">
           <button class="btn home-btn-lg" id="rulesBtn" type="button">Aturan</button>
-          <button class="btn home-btn-lg" id="homeMusicBtn" type="button">🎵 Musik: Nyala</button>
+          <button class="btn home-btn-lg" id="homeSettingsBtn" type="button">⚙️ Pengaturan</button>
         </div>
       </div>
     </div>
@@ -52,9 +52,7 @@
       <div class="turn-pill" id="turnPill">Giliran 1 • Giliran Kamu</div>
 
       <div class="toolbar-actions">
-        <button class="btn" id="musicBtn" type="button" title="Aktifkan atau bisukan musik Lo-Fi adaptif">🎵 Lo-Fi: Tenang</button>
-        <button class="btn" id="soundBtn" type="button">Suara: Nyala</button>
-        <button class="btn btn-gold" id="restartBtn" type="button">Duel Baru</button>
+        <button class="btn" id="settingsBtn" type="button" title="Pengaturan Audio">⚙️ Pengaturan</button>
       </div>
     </header>
 
@@ -122,7 +120,6 @@
       <div class="hand-cards" id="playerHand"></div>
       <div class="dock-controls">
         <button class="btn btn-skill" id="skillBtn" type="button" title="Beri 2 damage ke Komandan musuh (2 Mana)">⚡ Sinar (2💎)</button>
-        <button class="btn btn-cancel" id="cancelTargetBtn" type="button" style="display:none;">✕ Batal Target</button>
         <button class="btn btn-gold" id="endTurnBtn" type="button">Akhiri Giliran</button>
       </div>
     </section>
@@ -145,13 +142,68 @@
     </div>
   </div>
 
+  <!-- Settings Modal -->
+  <div class="modal-backdrop" id="settingsModal" role="dialog" aria-modal="true" aria-labelledby="settingsTitle">
+    <div class="modal">
+      <h2 id="settingsTitle">⚙️ Pengaturan Audio</h2>
+      <div class="settings-list">
+        <div class="setting-item">
+          <div class="setting-head">
+            <label for="sfxVolumeRange">🔊 Volume Efek Suara</label>
+            <span class="setting-val" id="sfxVolumeVal">100%</span>
+          </div>
+          <input class="setting-range" id="sfxVolumeRange" type="range" min="0" max="100" step="1" value="100" />
+        </div>
+        <div class="setting-item">
+          <div class="setting-head">
+            <label for="musicVolumeRange">🎵 Volume Musik Lo-Fi</label>
+            <span class="setting-val" id="musicVolumeVal">100%</span>
+          </div>
+          <input class="setting-range" id="musicVolumeRange" type="range" min="0" max="100" step="1" value="100" />
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button class="btn btn-gold" id="closeSettingsBtn" type="button">Tutup</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Confirm Leave Match Modal -->
+  <div class="modal-backdrop" id="confirmHomeModal" role="dialog" aria-modal="true" aria-labelledby="confirmHomeTitle">
+    <div class="modal">
+      <h2 id="confirmHomeTitle">🏠 Kembali ke Menu Utama?</h2>
+      <p id="confirmHomeDesc">Pertandingan yang sedang berlangsung akan berakhir dan progres duel ini tidak disimpan.</p>
+      <div class="modal-footer">
+        <button class="btn" id="cancelLeaveHomeBtn" type="button">Lanjut Main</button>
+        <button class="btn btn-gold" id="confirmLeaveHomeBtn" type="button">Ya, Keluar</button>
+      </div>
+    </div>
+  </div>
+
   <!-- Game Over Modal -->
   <div class="modal-backdrop" id="overModal" role="dialog" aria-modal="true" aria-labelledby="overTitle">
-    <div class="modal">
-      <h2 id="overTitle">Kemenangan!</h2>
-      <p id="overDesc"></p>
-      <div class="modal-footer">
-        <button class="btn btn-gold" id="playAgainBtn" type="button">Duel Lagi</button>
+    <div class="modal over-modal">
+      <div class="over-emblem" id="overEmblem" aria-hidden="true">🏆</div>
+      <div class="over-badge" id="overBadge">DUEL SELESAI</div>
+      <h2 class="over-title" id="overTitle">Kemenangan!</h2>
+      <p class="over-desc" id="overDesc"></p>
+      <div class="over-stats" id="overStats">
+        <div class="over-stat">
+          <span class="over-stat-label">Giliran</span>
+          <strong class="over-stat-val" id="overStatTurns">1</strong>
+        </div>
+        <div class="over-stat">
+          <span class="over-stat-label">Sisa HP</span>
+          <strong class="over-stat-val" id="overStatHp">25</strong>
+        </div>
+        <div class="over-stat">
+          <span class="over-stat-label">Total Menang</span>
+          <strong class="over-stat-val" id="overStatWins">0</strong>
+        </div>
+      </div>
+      <div class="modal-footer over-footer">
+        <button class="btn" id="overHomeBtn" type="button">🏠 Menu Utama</button>
+        <button class="btn btn-gold" id="playAgainBtn" type="button">⚔️ Duel Lagi</button>
       </div>
     </div>
   </div>
@@ -160,26 +212,78 @@
   <div class="modal-backdrop" id="onlineModal" role="dialog" aria-modal="true" aria-labelledby="onlineTitle">
     <div class="modal">
       <h2 id="onlineTitle">🌐 Duel Online 1v1</h2>
-      <p>Buat ruangan baru untuk mendapatkan <strong>Room ID</strong>, atau masukkan Room ID dari temanmu untuk langsung bertanding.</p>
 
-      <div class="field-group">
-        <label class="field-label" for="roomCodeInput">Room ID (untuk Gabung)</label>
-        <div class="online-row">
-          <input class="field-input" id="roomCodeInput" type="text" placeholder="Contoh: DUEL-482" style="text-transform:uppercase;" />
-          <button class="btn btn-skill" id="joinRoomBtn" type="button" style="white-space:nowrap;">Gabung</button>
+      <!-- Step 1: Pilih Mode -->
+      <div id="onlineViewChoice">
+        <p>Pilih cara bermain online bersama temanmu.</p>
+        <div class="online-choice-grid">
+          <button class="btn btn-online online-choice-btn" id="chooseCreateBtn" type="button">
+            <span class="choice-icon">➕</span>
+            <strong>Buat Room</strong>
+            <small>Dapatkan kode 4 digit &amp; tunggu teman</small>
+          </button>
+          <button class="btn btn-skill online-choice-btn" id="chooseJoinBtn" type="button">
+            <span class="choice-icon">🔍</span>
+            <strong>Gabung Room</strong>
+            <small>Masukkan kode atau pilih dari daftar</small>
+          </button>
         </div>
       </div>
 
-      <div class="room-code-box" id="roomCodeBox" style="display:none;">
-        <span>Room ID: <strong id="activeRoomCode">-</strong></span>
-        <button class="btn" id="copyInviteBtn" type="button">Salin Link</button>
+      <!-- Step 2A: Host Menunggu -->
+      <div id="onlineViewHost" style="display:none;">
+        <p>Bagikan kode ini ke temanmu. Duel akan dimulai otomatis begitu temanmu bergabung.</p>
+        <div class="host-code-card">
+          <span class="host-code-label">KODE ROOM</span>
+          <strong class="host-code-value" id="hostRoomCode">----</strong>
+          <button class="btn btn-gold" id="copyInviteBtn" type="button">📋 Salin Link Undangan</button>
+        </div>
+        <div class="online-status" id="hostStatus">Menunggu teman bergabung...</div>
+        <div class="modal-footer">
+          <button class="btn btn-cancel" id="cancelHostBtn" type="button">Batal &amp; Kembali</button>
+        </div>
       </div>
 
-      <div class="online-status" id="onlineStatus">Siap terhubung! Klik <strong>Buat Room Baru</strong> atau masukkan Room ID temanmu.</div>
+      <!-- Step 2B: Gabung Room (Input + List) -->
+      <div id="onlineViewJoin" style="display:none;">
+        <div class="field-group">
+          <label class="field-label" for="roomCodeInput">Masukkan Kode Room (4 digit)</label>
+          <div class="online-row">
+            <input class="field-input" id="roomCodeInput" type="text" maxlength="4" placeholder="Contoh: A7K9" style="text-transform:uppercase;" />
+            <button class="btn btn-skill" id="joinRoomBtn" type="button" style="white-space:nowrap;">Gabung</button>
+          </div>
+        </div>
 
-      <div class="modal-footer">
-        <button class="btn btn-cancel" id="leaveOnlineBtn" type="button" style="display:none;">Kembali ke Bot</button>
-        <button class="btn btn-online" id="createRoomBtn" type="button">Buat Room Baru</button>
+        <div class="room-list-header">
+          <span class="field-label">Room Aktif Tersedia</span>
+          <button class="btn" id="refreshRoomsBtn" type="button">🔄 Muat Ulang</button>
+        </div>
+        <div class="room-list" id="roomList">
+          <div class="room-list-empty">Memuat daftar room...</div>
+        </div>
+
+        <div class="online-status" id="joinStatus" style="display:none;"></div>
+
+        <div class="modal-footer">
+          <button class="btn" id="backFromJoinBtn" type="button">← Kembali</button>
+        </div>
+      </div>
+
+      <!-- Step 3: Kelola Room Saat Sedang Bermain -->
+      <div id="onlineViewActive" style="display:none;">
+        <p>Kamu sedang bertanding di mode Online 1v1.</p>
+        <div class="room-code-box">
+          <span>Room ID: <strong id="activeRoomCode">-</strong></span>
+          <button class="btn" id="copyInviteActiveBtn" type="button">Salin Link</button>
+        </div>
+        <div class="online-status" id="activeOnlineStatus">Terhubung di duel online.</div>
+        <div class="modal-footer">
+          <button class="btn btn-cancel" id="leaveOnlineBtn" type="button">Keluar &amp; Lawan Bot</button>
+          <button class="btn" id="closeActiveOnlineBtn" type="button">Lanjut Main</button>
+        </div>
+      </div>
+
+      <div class="modal-footer" id="onlineChoiceFooter">
         <button class="btn" id="closeOnlineBtn" type="button">Tutup</button>
       </div>
     </div>

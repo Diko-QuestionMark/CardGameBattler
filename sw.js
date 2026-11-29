@@ -1,7 +1,14 @@
-const CACHE_NAME = "duel-pahlawan-v1";
+const CACHE_NAME = "duel-pahlawan-v2";
 const ASSETS = [
   "./",
   "./index.html",
+  "./css/style.css",
+  "./js/audio.js",
+  "./js/bot.js",
+  "./js/data.js",
+  "./js/fx.js",
+  "./js/main.js",
+  "./js/online.js",
   "./manifest.json",
   "./icon-192.png",
   "./icon-512.png"
@@ -26,9 +33,23 @@ self.addEventListener("activate", (event) => {
 });
 
 self.addEventListener("fetch", (event) => {
+  const req = event.request;
+  if (req.method !== "GET") return;
+
+  const url = new URL(req.url);
+  if (url.origin !== self.location.origin) return;
+
+  // Network-first: selalu ambil versi terbaru saat online agar HTML/CSS/JS tidak tidak sinkron,
+  // dan fallback ke cache saat offline.
   event.respondWith(
-    caches.match(event.request).then((cached) => {
-      return cached || fetch(event.request);
-    })
+    fetch(req)
+      .then((res) => {
+        if (res && res.status === 200 && res.type === "basic") {
+          const copy = res.clone();
+          caches.open(CACHE_NAME).then((cache) => cache.put(req, copy));
+        }
+        return res;
+      })
+      .catch(() => caches.match(req))
   );
 });

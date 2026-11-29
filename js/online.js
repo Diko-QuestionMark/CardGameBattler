@@ -1,8 +1,12 @@
 import { CARD_TEMPLATES, DEFAULT_FB_URL } from './data.js';
 
+const ROOM_IDLE_TTL_MS = 2 * 60 * 1000; // Toleransi 2 menit tanpa aktivitas host
+const ACTIVE_ROOM_TTL_MS = 30 * 60 * 1000; // Pembersihan room tanding yang ditinggal > 30 menit
+const HEARTBEAT_INTERVAL_MS = 20 * 1000;
+
 export const online = {
   active: false,
-  dbUrl: '',
+  dbUrl: DEFAULT_FB_URL,
   roomCode: '',
   mySide: 'player',
   pollTimer: null,
@@ -10,6 +14,29 @@ export const online = {
 };
 
 let deps = {};
+let lastHeartbeatAt = 0;
+
+function deleteRoom(code, dbUrl = online.dbUrl || DEFAULT_FB_URL, keepalive = false) {
+  if (!code || !dbUrl) return;
+  fetch(dbUrl + '/rooms/' + encodeURIComponent(code) + '.json', {
+    method: 'DELETE',
+    keepalive
+  }).catch(() => {});
+}
+
+function isRoomStale(room, now = Date.now()) {
+  if (!room || !room.state) return true;
+  const lastSeen = room.lastSeen || room.createdAt || 0;
+  if (!lastSeen) return true;
+  const ttl = room.guestJoined ? ACTIVE_ROOM_TTL_MS : ROOM_IDLE_TTL_MS;
+  return (now - lastSeen) > ttl;
+}
+
+window.addEventListener('pagehide', () => {
+  if (online.active && !online.connected && online.mySide === 'player' && online.roomCode) {
+    deleteRoom(online.roomCode, online.dbUrl, true);
+  }
+});
 
 export function initOnline(config) {
   deps = config;
@@ -23,16 +50,40 @@ export function oppSideKey() {
   return online.active ? (online.mySide === 'player' ? 'enemy' : 'player') : 'enemy';
 }
 
-export function setOnlineStatus(msg, isErr = false) {
+export function showOnlineView(view) {
   const { el } = deps;
-  if (!el || !el.onlineStatus) return;
-  el.onlineStatus.textContent = msg;
-  el.onlineStatus.classList.toggle('error', !!isErr);
+  if (!el) return;
+  el.onlineViewChoice.style.display = view === 'choice' ? 'block' : 'none';
+  el.onlineViewHost.style.display = view === 'host' ? 'block' : 'none';
+  el.onlineViewJoin.style.display = view === 'join' ? 'block' : 'none';
+  el.onlineViewActive.style.display = view === 'active' ? 'block' : 'none';
+  el.onlineChoiceFooter.style.display = view === 'choice' ? 'flex' : 'none';
+
+  if (view === 'join' && el.joinStatus) {
+    el.joinStatus.style.display = 'none';
+  }
+}
+
+export function setOnlineStatus(msg, isErr = false, target = 'auto') {
+  const { el } = deps;
+  if (!el) return;
+
+  let box = el.hostStatus;
+  if (target === 'join' || (target === 'auto' && el.onlineViewJoin.style.display !== 'none')) {
+    box = el.joinStatus;
+  } else if (target === 'active' || (target === 'auto' && el.onlineViewActive.style.display !== 'none')) {
+    box = el.activeOnlineStatus;
+  }
+
+  if (!box) return;
+  box.style.display = 'block';
+  box.textContent = msg;
+  box.classList.toggle('error', !!isErr);
 }
 
 function generateRoomCode() {
   const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
-  let out = 'DUEL-';
+  let out = '';
   for (let i = 0; i < 4; i++) out += chars[Math.floor(Math.random() * chars.length)];
   return out;
 }
@@ -84,9 +135,13 @@ export async function pushOnlineState() {
   if (!online.active || !online.dbUrl || !online.roomCode || !state) return;
   state.rev = (state.rev || 0) + 1;
   try {
+    const now = Date.now();
+    lastHeartbeatAt = now;
     const payload = {
       rev: state.rev,
       guestJoined: !!online.connected,
+      createdAt: state.createdAt || now,
+      lastSeen: now,
       state: stripArtForSync(state)
     };
     const res = await fetch(online.dbUrl + '/rooms/' + encodeURIComponent(online.roomCode) + '.json', {
@@ -103,6 +158,16 @@ export async function pushOnlineState() {
 async function pollOnlineRoom() {
   if (!online.active || !online.dbUrl || !online.roomCode) return;
   try {
+    const now = Date.now();
+    if (now - lastHeartbeatAt >= HEARTBEAT_INTERVAL_MS) {
+      lastHeartbeatAt = now;
+      fetch(online.dbUrl + '/rooms/' + encodeURIComponent(online.roomCode) + '.json', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ lastSeen: now })
+      }).catch(() => {});
+    }
+
     const res = await fetch(online.dbUrl + '/rooms/' + encodeURIComponent(online.roomCode) + '.json');
     if (!res.ok) return;
     const data = await res.json();
@@ -111,8 +176,11 @@ async function pollOnlineRoom() {
     const { el } = deps;
     if (data.guestJoined && !online.connected) {
       online.connected = true;
-      setOnlineStatus('Terhubung! Temanmu sudah bergabung di Room ' + online.roomCode + '.');
+      el.homeScreen.classList.add('hidden');
       el.onlineModal.classList.remove('open');
+      el.activeRoomCode.textContent = online.roomCode;
+      el.roomPillBar.textContent = '🌐 ' + online.roomCode;
+      el.roomPillBar.classList.add('visible');
       deps.setBanner('Temanmu bergabung! Duel 1v1 dimulai — Giliran Pemain 1.');
       deps.render();
     }
@@ -143,7 +211,10 @@ export async function createOnlineRoom() {
   const { el } = deps;
   const dbUrl = DEFAULT_FB_URL;
   const code = generateRoomCode();
-  setOnlineStatus('Membuat room ' + code + '...');
+
+  showOnlineView('host');
+  el.hostRoomCode.textContent = '....';
+  setOnlineStatus('Membuat room ' + code + '...', false, 'host');
 
   online.active = true;
   online.dbUrl = dbUrl;
@@ -154,48 +225,131 @@ export async function createOnlineRoom() {
   deps.startGame(true);
   const state = deps.getState();
   state.rev = 1;
+  state.createdAt = Date.now();
   state.banner = 'Menunggu teman bergabung ke Room ' + code + '...';
 
   try {
+    lastHeartbeatAt = state.createdAt;
     const res = await fetch(dbUrl + '/rooms/' + encodeURIComponent(code) + '.json', {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ rev: 1, guestJoined: false, state: stripArtForSync(state) })
+      body: JSON.stringify({
+        rev: 1,
+        guestJoined: false,
+        createdAt: state.createdAt,
+        lastSeen: state.createdAt,
+        state: stripArtForSync(state)
+      })
     });
     if (!res.ok) throw new Error('HTTP ' + res.status);
 
+    el.hostRoomCode.textContent = code;
     el.activeRoomCode.textContent = code;
-    el.roomCodeBox.style.display = 'flex';
-    el.leaveOnlineBtn.style.display = 'inline-flex';
-    el.roomPillBar.textContent = '🌐 ' + code;
-    el.roomPillBar.classList.add('visible');
-    el.homeScreen.classList.add('hidden');
-    setOnlineStatus('Room ' + code + ' aktif! Kirim kode atau klik "Salin Link" ke temanmu.');
+    setOnlineStatus('Menunggu teman bergabung ke Room ' + code + '...', false, 'host');
     stopOnlinePolling();
     online.pollTimer = setInterval(pollOnlineRoom, 850);
-    deps.render();
   } catch (err) {
     online.active = false;
-    setOnlineStatus('Gagal menghubungi Firebase (' + err.message + '). Pastikan Realtime Database aktif & rules mengizinkan read/write.', true);
+    online.roomCode = '';
+    el.hostRoomCode.textContent = '----';
+    setOnlineStatus('Gagal menghubungi Firebase (' + err.message + '). Cek koneksi internetmu.', true, 'host');
   }
 }
 
-export async function joinOnlineRoom() {
+export async function cancelHostRoom() {
+  const code = online.roomCode;
+  const dbUrl = online.dbUrl || DEFAULT_FB_URL;
+  stopOnlinePolling();
+  online.active = false;
+  online.roomCode = '';
+  online.connected = false;
+
+  if (code) {
+    deleteRoom(code, dbUrl);
+  }
+  showOnlineView('choice');
+}
+
+export async function fetchActiveRooms() {
+  const { el } = deps;
+  if (!el || !el.roomList) return;
+  el.roomList.innerHTML = '<div class="room-list-empty">Memuat daftar room...</div>';
+
+  try {
+    const res = await fetch(DEFAULT_FB_URL + '/rooms.json');
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    const data = await res.json();
+
+    const now = Date.now();
+    const rooms = [];
+
+    if (data && typeof data === 'object') {
+      Object.entries(data).forEach(([code, room]) => {
+        if (isRoomStale(room, now)) {
+          deleteRoom(code, DEFAULT_FB_URL);
+          return;
+        }
+        if (room.guestJoined) return;
+        rooms.push({ code, createdAt: room.createdAt || room.lastSeen || now });
+      });
+    }
+
+    rooms.sort((a, b) => b.createdAt - a.createdAt);
+
+    if (rooms.length === 0) {
+      el.roomList.innerHTML = '<div class="room-list-empty">Belum ada room yang menunggu. Buat room baru atau masukkan kode dari teman!</div>';
+      return;
+    }
+
+    el.roomList.innerHTML = '';
+    rooms.forEach(({ code, createdAt }) => {
+      const mins = Math.max(0, Math.floor((now - createdAt) / 60000));
+      const timeLabel = mins === 0 ? 'Baru dibuat' : mins + ' menit lalu';
+
+      const item = document.createElement('div');
+      item.className = 'room-item';
+      item.innerHTML =
+        '<div class="room-item-info">' +
+          '<span class="room-item-code">' + code + '</span>' +
+          '<span class="room-item-meta">Menunggu lawan • ' + timeLabel + '</span>' +
+        '</div>' +
+        '<button class="btn btn-online" type="button">Gabung</button>';
+
+      item.querySelector('button').addEventListener('click', () => joinOnlineRoom(code));
+      el.roomList.appendChild(item);
+    });
+  } catch (err) {
+    el.roomList.innerHTML = '<div class="room-list-empty">Gagal memuat daftar room. Coba muat ulang.</div>';
+  }
+}
+
+export async function joinOnlineRoom(overrideCode) {
   const { el } = deps;
   const dbUrl = DEFAULT_FB_URL;
-  const code = (el.roomCodeInput.value || '').trim().toUpperCase();
+  const raw = typeof overrideCode === 'string' ? overrideCode : (el.roomCodeInput.value || '');
+  const code = raw.trim().toUpperCase();
+
   if (!code) {
-    setOnlineStatus('Masukkan Room ID terlebih dulu.', true);
+    setOnlineStatus('Masukkan Kode Room terlebih dulu.', true, 'join');
     return;
   }
-  setOnlineStatus('Menghubungkan ke Room ' + code + '...');
+  setOnlineStatus('Menghubungkan ke Room ' + code + '...', false, 'join');
 
   try {
     const res = await fetch(dbUrl + '/rooms/' + encodeURIComponent(code) + '.json');
     if (!res.ok) throw new Error('HTTP ' + res.status);
     const data = await res.json();
     if (!data || !data.state) {
-      setOnlineStatus('Room ' + code + ' tidak ditemukan. Cek kembali kode dari temanmu.', true);
+      setOnlineStatus('Room ' + code + ' tidak ditemukan. Cek kembali kode dari temanmu.', true, 'join');
+      return;
+    }
+    if (isRoomStale(data)) {
+      deleteRoom(code, dbUrl);
+      setOnlineStatus('Room ' + code + ' sudah kedaluwarsa karena tidak ada pemain.', true, 'join');
+      return;
+    }
+    if (data.guestJoined) {
+      setOnlineStatus('Room ' + code + ' sudah penuh / sedang bertanding.', true, 'join');
       return;
     }
 
@@ -210,25 +364,50 @@ export async function joinOnlineRoom() {
     nextState.banner = 'Terhubung ke Room ' + code + '! Menunggu giliran Pemain 1.';
     deps.setState(nextState);
 
+    const joinNow = Date.now();
+    lastHeartbeatAt = joinNow;
     await fetch(dbUrl + '/rooms/' + encodeURIComponent(code) + '.json', {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ rev: nextState.rev, guestJoined: true, state: stripArtForSync(nextState) })
+      body: JSON.stringify({
+        rev: nextState.rev,
+        guestJoined: true,
+        createdAt: data.createdAt || joinNow,
+        lastSeen: joinNow,
+        state: stripArtForSync(nextState)
+      })
     });
 
     el.activeRoomCode.textContent = code;
-    el.roomCodeBox.style.display = 'flex';
-    el.leaveOnlineBtn.style.display = 'inline-flex';
     el.roomPillBar.textContent = '🌐 ' + code;
     el.roomPillBar.classList.add('visible');
     el.homeScreen.classList.add('hidden');
     el.onlineModal.classList.remove('open');
-    setOnlineStatus('Terhubung sebagai Pemain 2 di Room ' + code + '.');
     stopOnlinePolling();
     online.pollTimer = setInterval(pollOnlineRoom, 850);
     deps.render();
   } catch (err) {
-    setOnlineStatus('Gagal bergabung (' + err.message + '). Pastikan URL Firebase benar & terbuka.', true);
+    setOnlineStatus('Gagal bergabung (' + err.message + '). Cek koneksi internetmu.', true, 'join');
+  }
+}
+
+export function copyInviteLink() {
+  const base = window.location.href.split('?')[0];
+  const invite = base + '?room=' + encodeURIComponent(online.roomCode);
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(invite).then(() => {
+      setOnlineStatus('Link undangan disalin! Kirim ke temanmu.');
+    }).catch(() => {
+      setOnlineStatus('Kode Room: ' + online.roomCode + ' — kirim kode ini ke temanmu.');
+    });
+  } else {
+    const ta = document.createElement('textarea');
+    ta.value = invite;
+    document.body.appendChild(ta);
+    ta.select();
+    try { document.execCommand('copy'); } catch (e) {}
+    ta.remove();
+    setOnlineStatus('Link undangan disalin! Kirim ke temanmu.');
   }
 }
 
@@ -239,10 +418,7 @@ export function leaveOnlineMode() {
   online.roomCode = '';
   online.mySide = 'player';
   online.connected = false;
-  el.roomCodeBox.style.display = 'none';
-  el.leaveOnlineBtn.style.display = 'none';
   el.roomPillBar.classList.remove('visible');
-  setOnlineStatus('Mode saat ini: Lawan Bot.');
   el.onlineModal.classList.remove('open');
   deps.startGame(false);
 }

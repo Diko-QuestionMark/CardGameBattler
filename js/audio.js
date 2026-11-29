@@ -1,8 +1,29 @@
 const MOOD_LABELS = ['Tenang', 'Taktis', 'Sengit', 'Kritis'];
 
+const SFX_VOL_KEY = 'duel_pahlawan_sfx_vol';
+const MUSIC_VOL_KEY = 'duel_pahlawan_music_vol';
+const BASE_MUSIC_GAIN = 0.65;
+
+function loadVolume(key, fallback = 1) {
+  try {
+    const raw = localStorage.getItem(key);
+    if (raw === null) return fallback;
+    const n = Number(raw);
+    return Number.isFinite(n) ? Math.min(1, Math.max(0, n)) : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+function saveVolume(key, val) {
+  try { localStorage.setItem(key, String(val)); } catch {}
+}
+
 let audioCtx = null;
-let soundEnabled = true;
-let musicEnabled = true;
+let sfxVolume = loadVolume(SFX_VOL_KEY, 1);
+let musicVolume = loadVolume(MUSIC_VOL_KEY, 1);
+let soundEnabled = sfxVolume > 0;
+let musicEnabled = musicVolume > 0;
 let deps = {
   getState: () => null,
   getMySideKey: () => 'player',
@@ -14,8 +35,26 @@ export function initAudio(config) {
 }
 
 export function isSoundEnabled() { return soundEnabled; }
-export function setSoundEnabled(flag) { soundEnabled = flag; }
+export function setSoundEnabled(flag) {
+  soundEnabled = flag;
+  if (flag && sfxVolume === 0) {
+    sfxVolume = 0.7;
+    saveVolume(SFX_VOL_KEY, sfxVolume);
+  }
+}
 export function isMusicEnabled() { return musicEnabled; }
+export function getSfxVolume() { return sfxVolume; }
+export function setSfxVolume(val) {
+  sfxVolume = Math.min(1, Math.max(0, Number(val) || 0));
+  soundEnabled = sfxVolume > 0;
+  saveVolume(SFX_VOL_KEY, sfxVolume);
+  const el = deps.el || {};
+  if (el.soundBtn) el.soundBtn.textContent = soundEnabled ? 'Suara: Nyala' : 'Suara: Bisu';
+}
+export function getMusicVolume() { return musicVolume; }
+export function setMusicVolume(val) {
+  MusicEngine.setVolume(val);
+}
 
 export function ensureAudio() {
   if (!audioCtx) {
@@ -24,20 +63,21 @@ export function ensureAudio() {
   }
   if (audioCtx && audioCtx.state === 'suspended') audioCtx.resume().catch(() => {});
   if (musicEnabled) MusicEngine.start();
-  if (!soundEnabled) return null;
+  if (!soundEnabled || sfxVolume <= 0) return null;
   return audioCtx;
 }
 
 function tone(freq, dur, type = 'triangle', vol = 0.09, delay = 0) {
   const ctx = ensureAudio();
   if (!ctx) return;
+  const scaledVol = Math.max(0.0005, vol * sfxVolume);
   const t = ctx.currentTime + delay;
   const osc = ctx.createOscillator();
   const gain = ctx.createGain();
   osc.type = type;
   osc.frequency.setValueAtTime(freq, t);
   gain.gain.setValueAtTime(0.001, t);
-  gain.gain.exponentialRampToValueAtTime(vol, t + 0.015);
+  gain.gain.exponentialRampToValueAtTime(scaledVol, t + 0.015);
   gain.gain.exponentialRampToValueAtTime(0.001, t + dur);
   osc.connect(gain);
   gain.connect(ctx.destination);
@@ -57,15 +97,65 @@ export const SFX = {
 };
 
 export const MusicEngine = (() => {
-  const PROGRESSION = [
-    { root: 146.83, bass: 73.42, chord: [293.66, 349.23, 440.00, 523.25, 659.25], scale: [587.33, 659.25, 698.46, 880.00, 1046.50] },
-    { root: 116.54, bass: 58.27, chord: [233.08, 293.66, 349.23, 440.00, 523.25], scale: [587.33, 698.46, 783.99, 880.00, 1046.50] },
-    { root: 196.00, bass: 98.00, chord: [293.66, 349.23, 392.00, 466.16, 587.33], scale: [587.33, 698.46, 783.99, 880.00, 1174.66] },
-    { root: 220.00, bass: 110.00, chord: [261.63, 329.63, 392.00, 493.88, 587.33], scale: [523.25, 659.25, 783.99, 880.00, 987.77] }
+  // 4 bagian lagu (16 bar = 256 step) agar melodi & harmoni tidak terasa monoton
+  const SECTIONS = [
+    // Bagian 1: Tema Utama (Nostalgik — Dm9 -> Bbmaj7 -> Gm7 -> A7sus4)
+    {
+      progression: [
+        { root: 146.83, bass: 73.42, chord: [293.66, 349.23, 440.00, 523.25, 659.25], scale: [587.33, 659.25, 698.46, 880.00, 1046.50] },
+        { root: 116.54, bass: 58.27, chord: [233.08, 293.66, 349.23, 440.00, 523.25], scale: [587.33, 698.46, 783.99, 880.00, 1046.50] },
+        { root: 196.00, bass: 98.00, chord: [293.66, 349.23, 392.00, 466.16, 587.33], scale: [587.33, 698.46, 783.99, 880.00, 1174.66] },
+        { root: 220.00, bass: 110.00, chord: [261.63, 329.63, 392.00, 493.88, 587.33], scale: [523.25, 659.25, 783.99, 880.00, 987.77] }
+      ],
+      motifs: [0, 1, 0, 2],
+      harpSteps: [0, 6, 12]
+    },
+    // Bagian 2: Pengembaraan (Cerah & Terbuka — Fmaj7 -> C/E -> Dm7 -> Bbmaj7)
+    {
+      progression: [
+        { root: 174.61, bass: 87.31, chord: [261.63, 329.63, 349.23, 440.00, 523.25], scale: [523.25, 659.25, 698.46, 880.00, 1046.50] },
+        { root: 164.81, bass: 82.41, chord: [261.63, 329.63, 392.00, 493.88, 587.33], scale: [523.25, 659.25, 783.99, 987.77, 1174.66] },
+        { root: 146.83, bass: 73.42, chord: [261.63, 293.66, 349.23, 440.00, 523.25], scale: [587.33, 659.25, 698.46, 880.00, 1046.50] },
+        { root: 116.54, bass: 58.27, chord: [233.08, 293.66, 349.23, 440.00, 587.33], scale: [587.33, 698.46, 783.99, 880.00, 1174.66] }
+      ],
+      motifs: [3, 4, 3, 5],
+      harpSteps: [0, 4, 10, 14]
+    },
+    // Bagian 3: Jembatan Taktis (Membangun Ketegangan — Gm9 -> Am7 -> Bbmaj7 -> C6)
+    {
+      progression: [
+        { root: 196.00, bass: 98.00, chord: [293.66, 349.23, 392.00, 466.16, 659.25], scale: [587.33, 698.46, 783.99, 932.33, 1174.66] },
+        { root: 220.00, bass: 110.00, chord: [261.63, 329.63, 392.00, 440.00, 587.33], scale: [523.25, 659.25, 783.99, 880.00, 1046.50] },
+        { root: 116.54, bass: 58.27, chord: [233.08, 293.66, 349.23, 440.00, 523.25], scale: [587.33, 698.46, 783.99, 880.00, 1046.50] },
+        { root: 130.81, bass: 65.41, chord: [261.63, 329.63, 392.00, 440.00, 587.33], scale: [523.25, 659.25, 783.99, 880.00, 1174.66] }
+      ],
+      motifs: [6, 2, 6, 7],
+      harpSteps: [2, 6, 10, 14]
+    },
+    // Bagian 4: Klimaks & Resolusi (Bbmaj7 -> C -> Dm9 -> A7)
+    {
+      progression: [
+        { root: 116.54, bass: 58.27, chord: [233.08, 293.66, 349.23, 440.00, 587.33], scale: [587.33, 698.46, 783.99, 880.00, 1174.66] },
+        { root: 130.81, bass: 65.41, chord: [261.63, 329.63, 392.00, 523.25, 587.33], scale: [523.25, 659.25, 783.99, 1046.50, 1174.66] },
+        { root: 146.83, bass: 73.42, chord: [293.66, 349.23, 440.00, 523.25, 659.25], scale: [587.33, 659.25, 698.46, 880.00, 1046.50] },
+        { root: 220.00, bass: 110.00, chord: [277.18, 329.63, 392.00, 440.00, 587.33], scale: [554.37, 659.25, 783.99, 880.00, 1174.66] }
+      ],
+      motifs: [4, 7, 1, 5],
+      harpSteps: [0, 3, 6, 12]
+    }
   ];
 
-  const MELODY_A = [0, -1, 2, -1, 3, -1, 4, -1, 3, -1, 2, -1, 1, -1, 2, -1];
-  const MELODY_B = [4, -1, 3, -1, 2, -1, 3, -1, 1, -1, 0, -1, 2, -1, 3, -1];
+  // 8 motif melodi dengan ritme sinkopasi & jeda yang bervariasi
+  const MELODY_MOTIFS = [
+    [0, -1, 2, -1, 3, -1, 4, -1, 3, -1, 2, -1, 1, -1, 2, -1],   // 0: Tema naik-turun klasik
+    [4, -1, 3, -1, 2, -1, 3, -1, 1, -1, 0, -1, 2, -1, 3, -1],   // 1: Jawaban turun lembut
+    [0, -1, -1, 2, -1, 4, -1, 3, -1, -1, 2, -1, 1, -1, 0, -1],  // 2: Sinkopasi Lo-Fi
+    [2, -1, 3, 4, -1, -1, 3, -1, 2, -1, 1, -1, 2, -1, -1, -1],  // 3: Frasa melangkah cerah
+    [4, -1, 4, -1, 3, -1, 2, -1, -1, 3, 4, -1, 2, -1, 1, -1],   // 4: Puncak ekspresif
+    [3, -1, 2, -1, 1, -1, -1, 2, 0, -1, -1, -1, 1, -1, 2, -1],  // 5: Penutup tenang (resolusi)
+    [0, -1, 1, -1, 2, -1, -1, 4, 3, -1, 2, -1, 3, -1, -1, -1],  // 6: Motif taktis misterius
+    [1, -1, 3, -1, 4, -1, 2, -1, 3, -1, 4, -1, 2, -1, 0, -1]    // 7: Klimaks arpeggio
+  ];
 
   let initialized = false;
   let running = false;
@@ -76,6 +166,7 @@ export const MusicEngine = (() => {
   let prevIntensity = -1;
   let currentBpm = 80;
   let noiseBuf = null;
+  let outcomeUntil = 0;
 
   let masterGain = null;
   let masterFilter = null;
@@ -100,7 +191,7 @@ export const MusicEngine = (() => {
     if (!ctx || initialized) return ctx;
 
     masterGain = ctx.createGain();
-    masterGain.gain.value = musicEnabled ? 0.65 : 0.0001;
+    masterGain.gain.value = musicEnabled ? BASE_MUSIC_GAIN * musicVolume : 0.0001;
 
     masterFilter = ctx.createBiquadFilter();
     masterFilter.type = 'lowpass';
@@ -146,8 +237,7 @@ export const MusicEngine = (() => {
     return ctx;
   }
 
-  function playPadChord(ctx, barIdx, time, dur) {
-    const chord = PROGRESSION[barIdx].chord;
+  function playPadChord(ctx, chord, time, dur) {
     chord.forEach((freq, idx) => {
       const osc = ctx.createOscillator();
       const g = ctx.createGain();
@@ -291,21 +381,24 @@ export const MusicEngine = (() => {
     const ctx = audioCtx;
     if (!ctx || !initialized) return;
 
+    const sectionIdx = Math.floor((stepIdx % 256) / 64);
+    const section = SECTIONS[sectionIdx];
     const barIdx = Math.floor((stepIdx % 64) / 16);
     const sub = stepIdx % 16;
-    const prog = PROGRESSION[barIdx];
+    const prog = section.progression[barIdx];
     const secPer16th = (60 / currentBpm) / 4;
     const swingTime = sub % 2 === 1 ? time + secPer16th * 0.12 : time;
 
-    if (sub === 0) playPadChord(ctx, barIdx, time, secPer16th * 16.4);
-    if (sub === 0 || sub === 6 || sub === 12) {
-      playHarpPluck(ctx, prog.chord[sub % prog.chord.length], swingTime, 0.05);
+    if (sub === 0) playPadChord(ctx, prog.chord, time, secPer16th * 16.4);
+    if (section.harpSteps.includes(sub)) {
+      playHarpPluck(ctx, prog.chord[(sub + sectionIdx) % prog.chord.length], swingTime, 0.05);
     }
 
     if (sub === 0 || sub === 10) {
       playBassNote(ctx, prog.bass, swingTime, secPer16th * 4.2, currentIntensity >= 2);
     } else if (sub === 6 || (currentIntensity >= 2 && (sub === 8 || sub === 14))) {
-      playBassNote(ctx, prog.bass * 1.5, swingTime, secPer16th * 2.2, currentIntensity >= 2);
+      const bassMult = (sectionIdx % 2 === 1 && sub === 14) ? 2.0 : 1.5;
+      playBassNote(ctx, prog.bass * bassMult, swingTime, secPer16th * 2.2, currentIntensity >= 2);
     }
 
     if (sub === 0 || sub === 10 || (currentIntensity >= 2 && sub === 8) || (currentIntensity >= 3 && (sub === 4 || sub === 14))) {
@@ -322,7 +415,8 @@ export const MusicEngine = (() => {
       playHat(ctx, swingTime, currentIntensity >= 3 ? 0.65 : 0.45);
     }
 
-    const pat = barIdx % 2 === 0 ? MELODY_A : MELODY_B;
+    const motifIdx = section.motifs[barIdx];
+    const pat = MELODY_MOTIFS[motifIdx];
     const mNote = pat[sub];
     if (mNote !== -1) {
       playLeadNote(ctx, prog.scale[mNote], swingTime, secPer16th * 2.8);
@@ -344,7 +438,7 @@ export const MusicEngine = (() => {
       scheduleStep(step, nextNoteTime);
       const secPer16th = (60 / currentBpm) / 4;
       nextNoteTime += secPer16th;
-      step = (step + 1) % 64;
+      step = (step + 1) % 256;
     }
   }
 
@@ -359,14 +453,32 @@ export const MusicEngine = (() => {
     syncToGameState();
   }
 
-  function setEnabled(flag) {
-    musicEnabled = flag;
+  function applyMasterGain(rampSec = 0.25) {
     if (initialized && audioCtx && masterGain) {
       const now = audioCtx.currentTime;
+      const target = musicEnabled ? Math.max(0.0001, BASE_MUSIC_GAIN * musicVolume) : 0.0001;
       masterGain.gain.cancelScheduledValues(now);
       masterGain.gain.setValueAtTime(Math.max(0.0001, masterGain.gain.value), now);
-      masterGain.gain.linearRampToValueAtTime(musicEnabled ? 0.65 : 0.0001, now + 0.25);
+      masterGain.gain.linearRampToValueAtTime(target, now + rampSec);
     }
+  }
+
+  function setEnabled(flag) {
+    musicEnabled = flag;
+    if (flag && musicVolume === 0) {
+      musicVolume = 0.7;
+      saveVolume(MUSIC_VOL_KEY, musicVolume);
+    }
+    applyMasterGain(0.25);
+    if (musicEnabled && !running) start();
+    updateButtonLabel();
+  }
+
+  function setVolume(val) {
+    musicVolume = Math.min(1, Math.max(0, Number(val) || 0));
+    musicEnabled = musicVolume > 0;
+    saveVolume(MUSIC_VOL_KEY, musicVolume);
+    applyMasterGain(0.08);
     if (musicEnabled && !running) start();
     updateButtonLabel();
   }
@@ -379,9 +491,6 @@ export const MusicEngine = (() => {
         : '🔇 Lo-Fi: Bisu';
       el.musicBtn.classList.remove('btn-mood-0', 'btn-mood-1', 'btn-mood-2', 'btn-mood-3');
       if (musicEnabled) el.musicBtn.classList.add('btn-mood-' + currentIntensity);
-    }
-    if (el.homeMusicBtn) {
-      el.homeMusicBtn.textContent = musicEnabled ? '🎵 Musik: Nyala' : '🔇 Musik: Bisu';
     }
   }
 
@@ -409,6 +518,7 @@ export const MusicEngine = (() => {
 
     if (!initialized || !audioCtx) return;
     const now = audioCtx.currentTime;
+    const inOutcome = now < outcomeUntil;
     const ramp = 0.65;
 
     const targets = {
@@ -420,11 +530,14 @@ export const MusicEngine = (() => {
     };
 
     Object.keys(targets).forEach((name) => {
+      if (inOutcome && name === 'pad') return;
       const g = stems[name].gain;
       g.cancelScheduledValues(now);
       g.setValueAtTime(Math.max(0.0001, g.value), now);
       g.linearRampToValueAtTime(targets[name], now + ramp);
     });
+
+    if (inOutcome) return;
 
     const el = deps.el || {};
     const rulesOpen = el.rulesModal && el.rulesModal.classList.contains('open');
@@ -441,14 +554,94 @@ export const MusicEngine = (() => {
 
   function playOutcomeCadence(isWin) {
     if (!initialized || !audioCtx || !musicEnabled) return;
-    const now = audioCtx.currentTime + 0.06;
-    const notes = isWin
-      ? [293.66, 369.99, 440.00, 554.37, 659.25, 880.00]
-      : [293.66, 349.23, 440.00, 523.25];
-    notes.forEach((f, i) => {
-      playHarpPluck(audioCtx, f, now + i * 0.085, 0.09, masterFilter);
-    });
+    const now = audioCtx.currentTime + 0.04;
+    outcomeUntil = now + 4.2;
+
+    // Buka filter sejenak & redupkan pad latar agar fanfare kemenangan/kekalahan terdengar jelas
+    if (masterFilter) {
+      masterFilter.frequency.cancelScheduledValues(now);
+      masterFilter.frequency.setValueAtTime(Math.max(200, masterFilter.frequency.value), now);
+      masterFilter.frequency.linearRampToValueAtTime(isWin ? 3200 : 1400, now + 0.12);
+    }
+    if (stems.pad) {
+      const pg = stems.pad.gain;
+      pg.cancelScheduledValues(now);
+      pg.setValueAtTime(Math.max(0.0001, pg.value), now);
+      pg.linearRampToValueAtTime(0.18, now + 0.15);
+    }
+
+    const playVoice = (freq, start, dur, type = 'triangle', peak = 0.09) => {
+      const osc = audioCtx.createOscillator();
+      const g = audioCtx.createGain();
+      osc.type = type;
+      osc.frequency.setValueAtTime(freq, start);
+      g.gain.setValueAtTime(0.0001, start);
+      g.gain.linearRampToValueAtTime(peak, start + 0.03);
+      g.gain.exponentialRampToValueAtTime(0.0001, start + dur);
+      osc.connect(g);
+      g.connect(masterFilter);
+      osc.start(start);
+      osc.stop(start + dur + 0.04);
+    };
+
+    if (isWin) {
+      // Fanfare Kemenangan (D Mayor: megah & heroik)
+      const chords = [
+        { t: 0.00, dur: 0.90, notes: [293.66, 369.99, 440.00], bass: 146.83 }, // D
+        { t: 0.85, dur: 0.90, notes: [392.00, 493.88, 587.33], bass: 196.00 }, // G
+        { t: 1.70, dur: 0.85, notes: [329.63, 440.00, 554.37], bass: 110.00 }, // A
+        { t: 2.50, dur: 1.80, notes: [293.66, 369.99, 440.00, 587.33], bass: 146.83 } // Dmaj
+      ];
+      chords.forEach((c) => {
+        playVoice(c.bass, now + c.t, c.dur, 'sine', 0.15);
+        c.notes.forEach((f) => playVoice(f, now + c.t, c.dur, 'triangle', 0.045));
+      });
+
+      const melody = [
+        { f: 587.33, t: 0.00, d: 0.24 }, // D5
+        { f: 739.99, t: 0.22, d: 0.24 }, // F#5
+        { f: 880.00, t: 0.44, d: 0.40 }, // A5
+        { f: 987.77, t: 0.85, d: 0.35 }, // B5
+        { f: 880.00, t: 1.22, d: 0.42 }, // A5
+        { f: 1108.73, t: 1.70, d: 0.38 }, // C#6
+        { f: 987.77, t: 2.10, d: 0.36 }, // B5
+        { f: 1174.66, t: 2.50, d: 1.65 }  // D6 (klimaks panjang)
+      ];
+      melody.forEach((m) => playVoice(m.f, now + m.t, m.d, 'triangle', 0.11));
+
+      [587.33, 739.99, 880.00, 1174.66, 1479.98].forEach((f, i) => {
+        playHarpPluck(audioCtx, f, now + 2.52 + i * 0.075, 0.075, masterFilter);
+      });
+    } else {
+      // Musik Kekalahan (D Minor: melankolis & dramatis)
+      const chords = [
+        { t: 0.00, dur: 1.00, notes: [293.66, 349.23, 440.00], bass: 146.83 }, // Dm
+        { t: 0.95, dur: 1.00, notes: [233.08, 293.66, 349.23], bass: 116.54 }, // Bb
+        { t: 1.90, dur: 1.00, notes: [196.00, 293.66, 349.23], bass: 98.00 },  // Gm7
+        { t: 2.85, dur: 1.80, notes: [220.00, 293.66, 349.23], bass: 73.42 }   // Dm low
+      ];
+      chords.forEach((c) => {
+        playVoice(c.bass, now + c.t, c.dur, 'sine', 0.14);
+        c.notes.forEach((f) => playVoice(f, now + c.t, c.dur, 'sine', 0.042));
+      });
+
+      const melody = [
+        { f: 659.25, t: 0.05, d: 0.42 }, // E5
+        { f: 587.33, t: 0.48, d: 0.45 }, // D5
+        { f: 523.25, t: 0.95, d: 0.45 }, // C5
+        { f: 466.16, t: 1.42, d: 0.45 }, // Bb4
+        { f: 440.00, t: 1.90, d: 0.48 }, // A4
+        { f: 392.00, t: 2.38, d: 0.45 }, // G4
+        { f: 349.23, t: 2.85, d: 0.55 }, // F4
+        { f: 293.66, t: 3.35, d: 1.25 }  // D4 (turun tenang)
+      ];
+      melody.forEach((m) => playVoice(m.f, now + m.t, m.d, 'sine', 0.10));
+
+      [440.00, 349.23, 293.66].forEach((f, i) => {
+        playHarpPluck(audioCtx, f, now + 2.90 + i * 0.14, 0.06, masterFilter);
+      });
+    }
   }
 
-  return { start, setEnabled, syncToGameState, playOutcomeCadence, updateButtonLabel };
+  return { start, setEnabled, setVolume, syncToGameState, playOutcomeCadence, updateButtonLabel };
 })();
