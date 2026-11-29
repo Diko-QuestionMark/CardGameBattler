@@ -8,7 +8,8 @@ import { initFx, resizeCanvas, burstElement, floatNumber } from './fx.js';
 import {
   online, initOnline, mySideKey, oppSideKey, showOnlineView, setOnlineStatus,
   stopOnlinePolling, pushOnlineState, createOnlineRoom, cancelHostRoom,
-  fetchActiveRooms, joinOnlineRoom, copyInviteLink, leaveOnlineMode
+  fetchActiveRooms, joinOnlineRoom, copyInviteLink, leaveOnlineMode,
+  TURN_DURATION_SEC, resignOnlineMatch, sendOnlineEmote
 } from './online.js';
 import { clearBotTimers, runBotTurnStep } from './bot.js';
 
@@ -36,6 +37,10 @@ const el = {
   homeSettingsBtn: document.getElementById('homeSettingsBtn'),
   homeBtn: document.getElementById('homeBtn'),
   roomPillBar: document.getElementById('roomPillBar'),
+  onlineTimerPill: document.getElementById('onlineTimerPill'),
+  emoteWrap: document.getElementById('emoteWrap'),
+  emoteToggleBtn: document.getElementById('emoteToggleBtn'),
+  emoteMenu: document.getElementById('emoteMenu'),
   onlineBtn: document.getElementById('onlineBtn'),
   enemyNameText: document.getElementById('enemyNameText'),
   playerNameText: document.getElementById('playerNameText'),
@@ -366,23 +371,23 @@ function cleanupDeadUnits() {
   }
 }
 
-function showOutcomeModal(isWin, oppLabel) {
+function showOutcomeModal(isWin, oppLabel, customDesc = '') {
   const me = mySideKey();
   el.overModal.classList.toggle('is-win', isWin);
   el.overModal.classList.toggle('is-lose', !isWin);
   el.overEmblem.textContent = isWin ? '🏆' : '💀';
   el.overBadge.textContent = isWin ? 'VICTORY' : 'DEFEAT';
   el.overTitle.textContent = isWin ? 'Kemenangan Mutlak!' : 'Kamu Terkalahkan';
-  el.overDesc.textContent = isWin
+  el.overDesc.textContent = customDesc || (isWin
     ? 'Kamu berhasil menaklukkan ' + oppLabel + ' di arena!'
-    : oppLabel + ' berhasil menembus pertahananmu. Coba strategi baru!';
+    : oppLabel + ' berhasil menembus pertahananmu. Coba strategi baru!');
   el.overStatTurns.textContent = String(state.turnNumber);
   el.overStatHp.textContent = Math.max(0, state[me].hp) + ' HP';
   el.overStatWins.textContent = String(totalWins);
   el.overModal.classList.add('open');
 }
 
-function checkWinCondition() {
+function checkWinCondition(customDesc = '') {
   if (state.gameOver) return;
   const me = mySideKey();
   const opp = oppSideKey();
@@ -395,14 +400,14 @@ function checkWinCondition() {
     SFX.win();
     MusicEngine.playOutcomeCadence(true);
     burstElement(el.enemyCommander, ['#fde047', '#22c55e', '#38bdf8', '#f97316'], 55);
-    showOutcomeModal(true, oppLabel);
+    showOutcomeModal(true, oppLabel, customDesc);
   } else if (state[me].hp <= 0) {
     state.gameOver = true;
     clearBotTimers();
     SFX.lose();
     MusicEngine.playOutcomeCadence(false);
     burstElement(el.playerCommander, ['#ef4444', '#a855f7', '#94a3b8'], 45);
-    showOutcomeModal(false, oppLabel);
+    showOutcomeModal(false, oppLabel, customDesc);
   }
 }
 
@@ -443,6 +448,7 @@ function endPlayerTurn() {
   });
 
   if (online.active) {
+    state.turnStartedAt = Date.now();
     setBanner('Giliran Lawan Online...');
     render();
     pushOnlineState();
@@ -651,7 +657,44 @@ el.skillBtn.addEventListener('click', () => {
   if (online.active) pushOnlineState();
 });
 
+function updateOnlineTurnTimer() {
+  if (!online.active || !online.connected || !state || state.gameOver) {
+    el.onlineTimerPill.classList.remove('visible', 'urgent');
+    return;
+  }
+  el.onlineTimerPill.classList.add('visible');
+  const startedAt = state.turnStartedAt || Date.now();
+  const rem = Math.max(0, Math.ceil(TURN_DURATION_SEC - (Date.now() - startedAt) / 1000));
+  el.onlineTimerPill.textContent = '⏱ ' + rem + 's';
+  el.onlineTimerPill.classList.toggle('urgent', rem <= 10 && state.activeSide === mySideKey());
+
+  if (rem <= 0 && state.activeSide === mySideKey()) {
+    setBanner('Waktu habis! Giliran berakhir otomatis.');
+    endPlayerTurn();
+  }
+}
+
+setInterval(updateOnlineTurnTimer, 500);
+
+el.emoteToggleBtn.addEventListener('click', (e) => {
+  e.stopPropagation();
+  ensureAudio();
+  el.emoteMenu.classList.toggle('open');
+});
+
+el.emoteMenu.querySelectorAll('.emote-opt').forEach((btn) => {
+  btn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    ensureAudio();
+    sendOnlineEmote(btn.getAttribute('data-emote'));
+    el.emoteMenu.classList.remove('open');
+  });
+});
+
 document.addEventListener('click', (e) => {
+  if (el.emoteMenu.classList.contains('open') && !e.target.closest('.emote-wrap')) {
+    el.emoteMenu.classList.remove('open');
+  }
   if (suppressNextClick) return;
   if (!state.selectedAttackerId && !state.pendingSpellId) return;
   if (e.target.closest('.unit-card, #enemyCommander, #playerCommander, .hand-card, button, .modal-backdrop')) return;
@@ -1150,11 +1193,15 @@ function goToHome() {
   el.confirmHomeModal.classList.remove('open');
   el.overModal.classList.remove('open');
   if (online.active) {
+    resignOnlineMatch();
     stopOnlinePolling();
     online.active = false;
     online.roomCode = '';
     online.connected = false;
     el.roomPillBar.classList.remove('visible');
+    el.emoteWrap.classList.remove('visible');
+    el.emoteMenu.classList.remove('open');
+    el.onlineTimerPill.classList.remove('visible', 'urgent');
   }
   clearBotTimers();
   el.homeScreen.classList.remove('hidden');

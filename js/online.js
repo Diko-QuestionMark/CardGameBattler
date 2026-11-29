@@ -1,5 +1,6 @@
 import { CARD_TEMPLATES, DEFAULT_FB_URL } from './data.js';
 
+export const TURN_DURATION_SEC = 45;
 const ROOM_IDLE_TTL_MS = 2 * 60 * 1000; // Toleransi 2 menit tanpa aktivitas host
 const ACTIVE_ROOM_TTL_MS = 30 * 60 * 1000; // Pembersihan room tanding yang ditinggal > 30 menit
 const HEARTBEAT_INTERVAL_MS = 20 * 1000;
@@ -15,6 +16,47 @@ export const online = {
 
 let deps = {};
 let lastHeartbeatAt = 0;
+let lastEmoteAt = 0;
+
+export function showEmoteBubble(anchorEl, text) {
+  if (!anchorEl || !text) return;
+  const rect = anchorEl.getBoundingClientRect();
+  const bubble = document.createElement('div');
+  bubble.className = 'emote-bubble';
+  bubble.textContent = text;
+  bubble.style.left = (rect.left + rect.width * 0.5) + 'px';
+  bubble.style.top = (rect.top + rect.height * 0.35) + 'px';
+  document.body.appendChild(bubble);
+  setTimeout(() => bubble.remove(), 2150);
+}
+
+export function resignOnlineMatch() {
+  if (!online.active || !online.connected || !online.dbUrl || !online.roomCode) return;
+  const st = deps.getState ? deps.getState() : null;
+  if (st && st.gameOver) return;
+  fetch(online.dbUrl + '/rooms/' + encodeURIComponent(online.roomCode) + '.json', {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ resignedBy: online.mySide, lastSeen: Date.now() }),
+    keepalive: true
+  }).catch(() => {});
+}
+
+export function sendOnlineEmote(text) {
+  if (!online.active || !online.connected || !online.dbUrl || !online.roomCode) return;
+  const { el } = deps;
+  const now = Date.now();
+  lastEmoteAt = now;
+  if (el && el.playerCommander) showEmoteBubble(el.playerCommander, text);
+  fetch(online.dbUrl + '/rooms/' + encodeURIComponent(online.roomCode) + '.json', {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      emote: { side: online.mySide, text, at: now },
+      lastSeen: now
+    })
+  }).catch(() => {});
+}
 
 function deleteRoom(code, dbUrl = online.dbUrl || DEFAULT_FB_URL, keepalive = false) {
   if (!code || !dbUrl) return;
@@ -33,8 +75,11 @@ function isRoomStale(room, now = Date.now()) {
 }
 
 window.addEventListener('pagehide', () => {
-  if (online.active && !online.connected && online.mySide === 'player' && online.roomCode) {
+  if (!online.active || !online.roomCode) return;
+  if (!online.connected && online.mySide === 'player') {
     deleteRoom(online.roomCode, online.dbUrl, true);
+  } else if (online.connected) {
+    resignOnlineMatch();
   }
 });
 
@@ -181,11 +226,27 @@ async function pollOnlineRoom() {
       el.activeRoomCode.textContent = online.roomCode;
       el.roomPillBar.textContent = '🌐 ' + online.roomCode;
       el.roomPillBar.classList.add('visible');
+      if (el.emoteWrap) el.emoteWrap.classList.add('visible');
+      if (el.onlineTimerPill) el.onlineTimerPill.classList.add('visible');
       deps.setBanner('Temanmu bergabung! Duel 1v1 dimulai — Giliran Pemain 1.');
       deps.render();
     }
 
+    if (data.emote && data.emote.at > lastEmoteAt) {
+      lastEmoteAt = data.emote.at;
+      if (data.emote.side !== online.mySide && el.enemyCommander) {
+        showEmoteBubble(el.enemyCommander, data.emote.text);
+        if (deps.SFX) deps.SFX.turn();
+      }
+    }
+
     const curState = deps.getState();
+    if (data.resignedBy && data.resignedBy !== online.mySide && curState && !curState.gameOver) {
+      curState[oppSideKey()].hp = 0;
+      deps.checkWinCondition('Lawan Online menyerah dan meninggalkan arena!');
+      deps.render();
+      return;
+    }
     if ((data.rev || 0) > (curState.rev || 0)) {
       const prevHpMe = curState[mySideKey()].hp;
       const prevHpOpp = curState[oppSideKey()].hp;
@@ -221,11 +282,13 @@ export async function createOnlineRoom() {
   online.roomCode = code;
   online.mySide = 'player';
   online.connected = false;
+  lastEmoteAt = Date.now();
 
   deps.startGame(true);
   const state = deps.getState();
   state.rev = 1;
   state.createdAt = Date.now();
+  state.turnStartedAt = state.createdAt;
   state.banner = 'Menunggu teman bergabung ke Room ' + code + '...';
 
   try {
@@ -359,13 +422,16 @@ export async function joinOnlineRoom(overrideCode) {
     online.mySide = 'enemy';
     online.connected = true;
 
+    const joinNow = Date.now();
+    lastHeartbeatAt = joinNow;
+    lastEmoteAt = joinNow;
+
     const nextState = restoreArtFromSync(data.state);
     nextState.rev = (data.rev || 1) + 1;
+    nextState.turnStartedAt = joinNow;
     nextState.banner = 'Terhubung ke Room ' + code + '! Menunggu giliran Pemain 1.';
     deps.setState(nextState);
 
-    const joinNow = Date.now();
-    lastHeartbeatAt = joinNow;
     await fetch(dbUrl + '/rooms/' + encodeURIComponent(code) + '.json', {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
@@ -381,6 +447,8 @@ export async function joinOnlineRoom(overrideCode) {
     el.activeRoomCode.textContent = code;
     el.roomPillBar.textContent = '🌐 ' + code;
     el.roomPillBar.classList.add('visible');
+    if (el.emoteWrap) el.emoteWrap.classList.add('visible');
+    if (el.onlineTimerPill) el.onlineTimerPill.classList.add('visible');
     el.homeScreen.classList.add('hidden');
     el.onlineModal.classList.remove('open');
     stopOnlinePolling();
@@ -413,12 +481,16 @@ export function copyInviteLink() {
 
 export function leaveOnlineMode() {
   const { el } = deps;
+  resignOnlineMatch();
   stopOnlinePolling();
   online.active = false;
   online.roomCode = '';
   online.mySide = 'player';
   online.connected = false;
   el.roomPillBar.classList.remove('visible');
+  if (el.emoteWrap) el.emoteWrap.classList.remove('visible');
+  if (el.emoteMenu) el.emoteMenu.classList.remove('open');
+  if (el.onlineTimerPill) el.onlineTimerPill.classList.remove('visible', 'urgent');
   el.onlineModal.classList.remove('open');
   deps.startGame(false);
 }

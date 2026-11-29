@@ -47,11 +47,21 @@
       <div class="brand">
         <button class="btn" id="homeBtn" type="button" title="Kembali ke Menu Utama">🏠 Menu</button>
         <span class="room-pill-bar" id="roomPillBar" role="button" tabindex="0" title="Kelola Room Online">🌐 -</span>
+        <span class="online-timer-pill" id="onlineTimerPill" title="Sisa waktu giliran">⏱ 45s</span>
       </div>
 
       <div class="turn-pill" id="turnPill">Giliran 1 • Giliran Kamu</div>
 
       <div class="toolbar-actions">
+        <div class="emote-wrap" id="emoteWrap">
+          <button class="btn" id="emoteToggleBtn" type="button" title="Kirim Emote Cepat">💬</button>
+          <div class="emote-menu" id="emoteMenu" role="menu">
+            <button class="emote-opt" type="button" data-emote="👍 Mantap">👍 Mantap</button>
+            <button class="emote-opt" type="button" data-emote="🔥 Seru!">🔥 Seru!</button>
+            <button class="emote-opt" type="button" data-emote="😅 Waduh">😅 Waduh</button>
+            <button class="emote-opt" type="button" data-emote="🤝 GG">🤝 GG</button>
+          </div>
+        </div>
         <button class="btn" id="settingsBtn" type="button" title="Pengaturan Audio">⚙️ Pengaturan</button>
       </div>
     </header>

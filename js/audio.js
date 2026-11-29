@@ -2,7 +2,7 @@ const MOOD_LABELS = ['Tenang', 'Taktis', 'Sengit', 'Kritis'];
 
 const SFX_VOL_KEY = 'duel_pahlawan_sfx_vol';
 const MUSIC_VOL_KEY = 'duel_pahlawan_music_vol';
-const BASE_MUSIC_GAIN = 0.65;
+const BASE_MUSIC_GAIN = 1.35;
 
 function loadVolume(key, fallback = 1) {
   try {
@@ -70,7 +70,7 @@ export function ensureAudio() {
 function tone(freq, dur, type = 'triangle', vol = 0.09, delay = 0) {
   const ctx = ensureAudio();
   if (!ctx) return;
-  const scaledVol = Math.max(0.0005, vol * sfxVolume);
+  const scaledVol = Math.min(0.45, Math.max(0.0005, vol * 2.1 * sfxVolume));
   const t = ctx.currentTime + delay;
   const osc = ctx.createOscillator();
   const gain = ctx.createGain();
@@ -217,7 +217,15 @@ export const MusicEngine = (() => {
     delayFilter.connect(delayWet);
     delayWet.connect(masterGain);
 
-    masterGain.connect(ctx.destination);
+    const compressor = ctx.createDynamicsCompressor();
+    compressor.threshold.value = -14;
+    compressor.knee.value = 12;
+    compressor.ratio.value = 4;
+    compressor.attack.value = 0.005;
+    compressor.release.value = 0.15;
+
+    masterGain.connect(compressor);
+    compressor.connect(ctx.destination);
 
     ['pad', 'bass', 'drums', 'lead', 'clutch'].forEach((name) => {
       const g = ctx.createGain();
