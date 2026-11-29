@@ -47,7 +47,6 @@
       <div class="brand">
         <button class="btn" id="homeBtn" type="button" title="Kembali ke Menu Utama">🏠 Menu</button>
         <span class="room-pill-bar" id="roomPillBar" role="button" tabindex="0" title="Kelola Room Online">🌐 -</span>
-        <span class="online-timer-pill" id="onlineTimerPill" title="Sisa waktu giliran">⏱ 45s</span>
       </div>
 
       <div class="turn-pill" id="turnPill">Giliran 1 • Giliran Kamu</div>
@@ -65,6 +64,10 @@
         <button class="btn" id="settingsBtn" type="button" title="Pengaturan Audio">⚙️ Pengaturan</button>
       </div>
     </header>
+
+    <div class="online-timer-track" id="onlineTimerTrack" aria-label="Sisa waktu giliran">
+      <div class="online-timer-fill" id="onlineTimerFill"></div>
+    </div>
 
     <!-- Enemy Commander -->
     <section class="commander-bar" id="enemyCommander" aria-label="Komandan Musuh">

@@ -37,7 +37,8 @@ const el = {
   homeSettingsBtn: document.getElementById('homeSettingsBtn'),
   homeBtn: document.getElementById('homeBtn'),
   roomPillBar: document.getElementById('roomPillBar'),
-  onlineTimerPill: document.getElementById('onlineTimerPill'),
+  onlineTimerTrack: document.getElementById('onlineTimerTrack'),
+  onlineTimerFill: document.getElementById('onlineTimerFill'),
   emoteWrap: document.getElementById('emoteWrap'),
   emoteToggleBtn: document.getElementById('emoteToggleBtn'),
   emoteMenu: document.getElementById('emoteMenu'),
@@ -433,24 +434,16 @@ const botCtx = {
   SFX, floatNumber, burstElement
 };
 
-function endPlayerTurn() {
-  const me = mySideKey();
-  const opp = oppSideKey();
-  if (state.gameOver || state.activeSide !== me) return;
-  if (online.active && !online.connected) {
-    setBanner('Menunggu teman bergabung ke Room ' + online.roomCode + '...');
-    return;
-  }
-  clearSelection();
-  state.activeSide = opp;
-  if (opp === 'player') state.turnNumber += 1;
+function advanceTurnState(nextSide) {
+  if (nextSide === 'player') state.turnNumber += 1;
+  state.activeSide = nextSide;
   SFX.turn();
 
-  const nextActor = state[opp];
+  const nextActor = state[nextSide];
   nextActor.maxMana = Math.min(10, nextActor.maxMana + 1);
   nextActor.mana = nextActor.maxMana;
   nextActor.skillUsed = false;
-  drawCard(opp);
+  drawCard(nextSide);
   nextActor.board.forEach(u => {
     u.justSummoned = false;
     if (u.frozen) {
@@ -460,6 +453,18 @@ function endPlayerTurn() {
       u.canAttack = true;
     }
   });
+}
+
+function endPlayerTurn() {
+  const me = mySideKey();
+  const opp = oppSideKey();
+  if (state.gameOver || state.activeSide !== me) return;
+  if (online.active && !online.connected) {
+    setBanner('Menunggu teman bergabung ke Room ' + online.roomCode + '...');
+    return;
+  }
+  clearSelection();
+  advanceTurnState(opp);
 
   if (online.active) {
     state.turnStartedAt = Date.now();
@@ -471,6 +476,17 @@ function endPlayerTurn() {
     render();
     runBotTurnStep(botCtx);
   }
+}
+
+function forcePassToMe() {
+  const me = mySideKey();
+  if (!online.active || !online.connected || state.gameOver || state.activeSide === me) return;
+  clearSelection();
+  advanceTurnState(me);
+  state.turnStartedAt = Date.now();
+  setBanner('Waktu lawan habis! Sekarang giliranmu.');
+  render();
+  pushOnlineState();
 }
 
 function startPlayerTurn() {
@@ -671,20 +687,34 @@ el.skillBtn.addEventListener('click', () => {
   if (online.active) pushOnlineState();
 });
 
+let localTurnStartMs = Date.now();
+let lastTurnKey = '';
+
 function updateOnlineTurnTimer() {
   if (!online.active || !online.connected || !state || state.gameOver) {
-    el.onlineTimerPill.classList.remove('visible', 'urgent');
+    lastTurnKey = '';
+    el.onlineTimerTrack.classList.remove('visible', 'urgent');
     return;
   }
-  el.onlineTimerPill.classList.add('visible');
-  const startedAt = state.turnStartedAt || Date.now();
-  const rem = Math.max(0, Math.ceil(TURN_DURATION_SEC - (Date.now() - startedAt) / 1000));
-  el.onlineTimerPill.textContent = '⏱ ' + rem + 's';
-  el.onlineTimerPill.classList.toggle('urgent', rem <= 10 && state.activeSide === mySideKey());
+  el.onlineTimerTrack.classList.add('visible');
+  const turnKey = state.turnNumber + ':' + state.activeSide + ':' + online.roomCode;
+  if (turnKey !== lastTurnKey) {
+    lastTurnKey = turnKey;
+    localTurnStartMs = Date.now();
+  }
 
-  if (rem <= 0 && state.activeSide === mySideKey()) {
+  const totalMs = TURN_DURATION_SEC * 1000;
+  const elapsedMs = Date.now() - localTurnStartMs;
+  const remMs = totalMs - elapsedMs;
+  const pct = Math.max(0, Math.min(100, (remMs / totalMs) * 100));
+  el.onlineTimerFill.style.width = pct.toFixed(1) + '%';
+  el.onlineTimerTrack.classList.toggle('urgent', remMs <= 10000 && state.activeSide === mySideKey());
+
+  if (remMs <= 0 && state.activeSide === mySideKey()) {
     setBanner('Waktu habis! Giliran berakhir otomatis.');
     endPlayerTurn();
+  } else if (remMs <= -3000 && state.activeSide !== mySideKey()) {
+    forcePassToMe();
   }
 }
 
@@ -1224,7 +1254,7 @@ function goToHome() {
     el.roomPillBar.classList.remove('visible');
     el.emoteWrap.classList.remove('visible');
     el.emoteMenu.classList.remove('open');
-    el.onlineTimerPill.classList.remove('visible', 'urgent');
+    el.onlineTimerTrack.classList.remove('visible', 'urgent');
   }
   clearBotTimers();
   el.homeScreen.classList.remove('hidden');

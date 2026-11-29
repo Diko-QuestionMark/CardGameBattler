@@ -126,6 +126,12 @@ window.addEventListener('pagehide', () => {
   }
 });
 
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible' && online.active && online.roomCode) {
+    pollOnlineRoom();
+  }
+});
+
 export function initOnline(config) {
   deps = config;
 }
@@ -301,7 +307,7 @@ function handleRoomSnapshot(data) {
     el.roomPillBar.textContent = '🌐 ' + online.roomCode;
     el.roomPillBar.classList.add('visible');
     if (el.emoteWrap) el.emoteWrap.classList.add('visible');
-    if (el.onlineTimerPill) el.onlineTimerPill.classList.add('visible');
+    if (el.onlineTimerTrack) el.onlineTimerTrack.classList.add('visible');
     deps.setBanner('Temanmu bergabung! Duel 1v1 dimulai — Giliran Pemain 1.');
     deps.render();
   }
@@ -652,7 +658,7 @@ export async function joinOnlineRoom(overrideCode) {
     el.roomPillBar.textContent = '🌐 ' + code;
     el.roomPillBar.classList.add('visible');
     if (el.emoteWrap) el.emoteWrap.classList.add('visible');
-    if (el.onlineTimerPill) el.onlineTimerPill.classList.add('visible');
+    if (el.onlineTimerTrack) el.onlineTimerTrack.classList.add('visible');
     el.homeScreen.classList.add('hidden');
     el.onlineModal.classList.remove('open');
     startOnlineSync();
@@ -696,7 +702,7 @@ export function leaveOnlineMode() {
   el.roomPillBar.classList.remove('visible');
   if (el.emoteWrap) el.emoteWrap.classList.remove('visible');
   if (el.emoteMenu) el.emoteMenu.classList.remove('open');
-  if (el.onlineTimerPill) el.onlineTimerPill.classList.remove('visible', 'urgent');
+  if (el.onlineTimerTrack) el.onlineTimerTrack.classList.remove('visible', 'urgent');
   el.onlineModal.classList.remove('open');
   deps.startGame(false);
 }
