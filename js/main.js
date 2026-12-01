@@ -1,15 +1,16 @@
-import { HERO_ART, CARD_TEMPLATES, MAX_HP, MAX_BOARD, MAX_HAND } from './data.js';
+import { HERO_ART, CARD_TEMPLATES, COMMANDERS, MAX_HP, MAX_BOARD, MAX_HAND } from './data.js';
 import {
   initAudio, ensureAudio, SFX, MusicEngine,
   isSoundEnabled, isMusicEnabled,
-  getSfxVolume, setSfxVolume, getMusicVolume, setMusicVolume
+  getSfxVolume, setSfxVolume, getMusicVolume, setMusicVolume,
+  getMusicTheme, setMusicTheme
 } from './audio.js';
-import { initFx, resizeCanvas, burstElement, floatNumber } from './fx.js';
+import { initFx, resizeCanvas, burstElement, floatNumber, flashBetweenElements } from './fx.js';
 import {
   online, initOnline, mySideKey, oppSideKey, showOnlineView, setOnlineStatus,
   stopOnlinePolling, pushOnlineState, createOnlineRoom, cancelHostRoom,
   fetchActiveRooms, joinOnlineRoom, copyInviteLink, leaveOnlineMode,
-  TURN_DURATION_SEC, notifyOnlineLeft, requestOnlineRematch, sendOnlineEmote
+  TURN_DURATION_SEC, notifyOnlineLeft, requestOnlineRematch, sendOnlineEmote, showEmoteBubble
 } from './online.js';
 import { clearBotTimers, runBotTurnStep } from './bot.js';
 
@@ -33,12 +34,15 @@ const el = {
   turnPill: document.getElementById('turnPill'),
   homeScreen: document.getElementById('homeScreen'),
   homeWinsChip: document.getElementById('homeWinsChip'),
+  commanderPicker: document.getElementById('commanderPicker'),
   playBotBtn: document.getElementById('playBotBtn'),
   homeSettingsBtn: document.getElementById('homeSettingsBtn'),
   homeBtn: document.getElementById('homeBtn'),
   roomPillBar: document.getElementById('roomPillBar'),
   onlineTimerTrack: document.getElementById('onlineTimerTrack'),
   onlineTimerFill: document.getElementById('onlineTimerFill'),
+  playerTimerTrack: document.getElementById('playerTimerTrack'),
+  playerTimerFill: document.getElementById('playerTimerFill'),
   emoteWrap: document.getElementById('emoteWrap'),
   emoteToggleBtn: document.getElementById('emoteToggleBtn'),
   emoteMenu: document.getElementById('emoteMenu'),
@@ -77,6 +81,7 @@ const el = {
   sfxVolumeVal: document.getElementById('sfxVolumeVal'),
   musicVolumeRange: document.getElementById('musicVolumeRange'),
   musicVolumeVal: document.getElementById('musicVolumeVal'),
+  musicThemePills: document.getElementById('musicThemePills'),
   enemyCommander: document.getElementById('enemyCommander'),
   enemyHpBar: document.getElementById('enemyHpBar'),
   enemyHpText: document.getElementById('enemyHpText'),
@@ -84,7 +89,6 @@ const el = {
   enemyManaGems: document.getElementById('enemyManaGems'),
   enemyHandInfo: document.getElementById('enemyHandInfo'),
   enemyBoard: document.getElementById('enemyBoard'),
-  statusBanner: document.getElementById('statusBanner'),
   playerBoard: document.getElementById('playerBoard'),
   playerCommander: document.getElementById('playerCommander'),
   playerHpBar: document.getElementById('playerHpBar'),
@@ -120,11 +124,56 @@ document.querySelectorAll('.home-fan img[data-art]').forEach((img) => {
   if (HERO_ART[key]) img.src = HERO_ART[key];
 });
 
+const CMD_KEY = 'duel_pahlawan_commander';
+let selectedCommander = (() => {
+  try {
+    const saved = localStorage.getItem(CMD_KEY);
+    return saved && COMMANDERS[saved] ? saved : 'light';
+  } catch {
+    return 'light';
+  }
+})();
+
+export function getSelectedCommander() {
+  return selectedCommander;
+}
+
+function syncCommanderPickerUI() {
+  if (!el.commanderPicker) return;
+  el.commanderPicker.querySelectorAll('.cmd-pick').forEach((btn) => {
+    btn.classList.toggle('active', btn.getAttribute('data-cmd') === selectedCommander);
+  });
+}
+
+if (el.commanderPicker) {
+  syncCommanderPickerUI();
+  el.commanderPicker.querySelectorAll('.cmd-pick').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const id = btn.getAttribute('data-cmd');
+      if (!COMMANDERS[id]) return;
+      selectedCommander = id;
+      try { localStorage.setItem(CMD_KEY, id); } catch {}
+      syncCommanderPickerUI();
+      ensureAudio();
+      SFX.turn();
+    });
+  });
+}
+
+function triggerScreenShake() {
+  const app = document.querySelector('.app');
+  if (!app) return;
+  app.classList.remove('screen-shake');
+  void app.offsetWidth;
+  app.classList.add('screen-shake');
+  setTimeout(() => app.classList.remove('screen-shake'), 340);
+}
+
 // ================= DECK & STATE =================
 function buildDeck() {
   const counts = {
     archer: 3, assassin: 3, knight: 3, guardian: 3,
-    mage: 2, dragon: 2, fireball: 2, blessing: 2
+    mage: 2, dragon: 2, vampire: 2, fireball: 2, storm: 2, blessing: 2
   };
   const deck = [];
   for (const tpl of CARD_TEMPLATES) {
@@ -153,11 +202,11 @@ function startGame(keepOnline = false) {
     pendingSpellId: null,
     banner: 'Giliran 1 — Seret (drag & drop) atau klik kartu biru ke arena!',
     player: {
-      hp: MAX_HP, maxMana: 2, mana: 2, skillUsed: false,
+      hp: MAX_HP, maxMana: 2, mana: 2, skillUsed: false, commanderId: selectedCommander,
       deck: buildDeck(), hand: [], board: []
     },
     enemy: {
-      hp: MAX_HP, maxMana: 1, mana: 1, skillUsed: false,
+      hp: MAX_HP, maxMana: 1, mana: 1, skillUsed: false, commanderId: 'light',
       deck: buildDeck(), hand: [], board: []
     }
   };
@@ -182,8 +231,7 @@ function drawCard(side) {
 }
 
 function setBanner(msg) {
-  state.banner = msg;
-  el.statusBanner.textContent = msg;
+  if (state) state.banner = msg;
 }
 
 function hasGuard(side) {
@@ -263,12 +311,28 @@ function castSpell(side, card, targetType, targetId) {
   const actor = state[side];
   const oppSide = side === 'player' ? 'enemy' : 'player';
   const opp = state[oppSide];
+  const fromCmdDom = side === mySideKey() ? el.playerCommander : el.enemyCommander;
+  let spellTargetDom = null;
 
-  if (card.spellType === 'damage') {
+  if (card.spellType === 'aoe') {
+    SFX.spell();
+    triggerScreenShake();
+    opp.board.forEach((u) => {
+      u.hp -= card.power;
+      const dom = document.querySelector('[data-unit-id="' + u.id + '"]');
+      flashBetweenElements(fromCmdDom, dom || (oppSide === oppSideKey() ? el.enemyCommander : el.playerCommander), '#f97316');
+      floatNumber(dom, '-' + card.power, 'dmg');
+      burstElement(dom, ['#38bdf8', '#f97316', '#fde047'], 20);
+    });
+    spellTargetDom = oppSide === oppSideKey() ? el.enemyCommander : el.playerCommander;
+    cleanupDeadUnits();
+  } else if (card.spellType === 'damage') {
     SFX.spell();
     if (targetType === 'commander') {
       opp.hp = Math.max(0, opp.hp - card.power);
       const dom = oppSide === oppSideKey() ? el.enemyCommander : el.playerCommander;
+      spellTargetDom = dom;
+      flashBetweenElements(fromCmdDom, dom, '#f97316');
       floatNumber(dom, '-' + card.power, 'dmg');
       burstElement(dom, ['#f97316', '#ef4444', '#fde047'], 26);
       setBanner('Bola Api menghantam Komandan (-' + card.power + ' HP)!');
@@ -277,6 +341,8 @@ function castSpell(side, card, targetType, targetId) {
       if (unit) {
         unit.hp -= card.power;
         const dom = document.querySelector('[data-unit-id="' + unit.id + '"]');
+        spellTargetDom = dom;
+        flashBetweenElements(fromCmdDom, dom, '#f97316');
         floatNumber(dom, '-' + card.power, 'dmg');
         burstElement(dom, ['#f97316', '#ef4444', '#fde047'], 24);
         setBanner('Bola Api membakar ' + unit.name + ' (-' + card.power + ' HP)!');
@@ -289,6 +355,8 @@ function castSpell(side, card, targetType, targetId) {
       const healed = Math.min(MAX_HP - actor.hp, 4);
       actor.hp += healed;
       const dom = side === mySideKey() ? el.playerCommander : el.enemyCommander;
+      spellTargetDom = dom;
+      flashBetweenElements(fromCmdDom, dom, '#22c55e');
       floatNumber(dom, '+' + (healed || 4), 'heal');
       burstElement(dom, ['#4ade80', '#fde047', '#ffffff'], 22);
       setBanner('Berkah Cahaya memulihkan +4 HP Komandan!');
@@ -299,12 +367,30 @@ function castSpell(side, card, targetType, targetId) {
         unit.hp += 2;
         unit.maxHp += 2;
         const dom = document.querySelector('[data-unit-id="' + unit.id + '"]');
+        spellTargetDom = dom;
+        flashBetweenElements(fromCmdDom, dom, '#22c55e');
         floatNumber(dom, '+2/+2', 'buff');
         burstElement(dom, ['#fde047', '#4ade80', '#ffffff'], 22);
         setBanner(unit.name + ' diperkuat oleh Berkah Cahaya (+2/+2)!');
       }
     }
   }
+
+  if (side !== mySideKey() && spellTargetDom) {
+    showEmoteBubble(spellTargetDom, (card.icon || '✨') + ' ' + card.name);
+  }
+
+  state.lastAction = {
+    type: 'spell',
+    side,
+    cardName: card.name,
+    cardIcon: card.icon || '✨',
+    spellType: card.spellType,
+    toType: targetType,
+    toId: targetId,
+    val: (card.spellType === 'damage' || card.spellType === 'aoe') ? card.power : (targetType === 'commander' ? 4 : '+2/+2'),
+    at: Date.now()
+  };
 
   checkWinCondition();
 }
@@ -337,25 +423,54 @@ function executeAttack(attackerSide, attackerId, targetType, targetId) {
     atkDom.classList.add(attackerSide === mySideKey() ? 'lunge-up' : 'lunge-down');
   }
 
+  let counterDmg = 0;
   if (targetType === 'commander') {
     defActor.hp = Math.max(0, defActor.hp - attacker.atk);
     const cmdDom = defSide === oppSideKey() ? el.enemyCommander : el.playerCommander;
+    flashBetweenElements(atkDom, cmdDom, '#ef4444');
     floatNumber(cmdDom, '-' + attacker.atk, 'dmg');
     burstElement(cmdDom, ['#ef4444', '#f97316', '#fde047'], 26);
     setBanner(attacker.name + ' menyerang Komandan (-' + attacker.atk + ' HP)!');
   } else {
     const defender = defActor.board.find(u => u.id === targetId);
     if (!defender) return;
+    counterDmg = defender.atk;
     defender.hp -= attacker.atk;
     attacker.hp -= defender.atk;
 
     const defDom = document.querySelector('[data-unit-id="' + defender.id + '"]');
+    flashBetweenElements(atkDom, defDom, '#ef4444');
     floatNumber(defDom, '-' + attacker.atk, 'dmg');
     floatNumber(atkDom, '-' + defender.atk, 'dmg');
     burstElement(defDom, ['#ef4444', '#f97316', '#ffffff'], 22);
+    if (attacker.hp <= 0) burstElement(atkDom, ['#ef4444', '#f97316', '#ffffff'], 20);
     setBanner(attacker.name + ' bertarung melawan ' + defender.name + '!');
     cleanupDeadUnits();
   }
+
+  if (attacker.atk >= 5) triggerScreenShake();
+
+  if (attacker.lifesteal && attacker.atk > 0) {
+    const healed = Math.min(MAX_HP - atkActor.hp, attacker.atk);
+    atkActor.hp += healed;
+    const atkCmdDom = attackerSide === mySideKey() ? el.playerCommander : el.enemyCommander;
+    if (healed > 0) {
+      floatNumber(atkCmdDom, '+' + healed, 'heal');
+      burstElement(atkCmdDom, ['#4ade80', '#f43f5e', '#ffffff'], 16);
+    }
+  }
+
+  state.lastAction = {
+    type: 'attack',
+    side: attackerSide,
+    fromId: attacker.id,
+    toSide: defSide,
+    toType: targetType,
+    toId: targetId,
+    dmg: attacker.atk,
+    counterDmg,
+    at: Date.now()
+  };
 
   clearSelection();
   checkWinCondition();
@@ -374,6 +489,7 @@ function cleanupDeadUnits() {
 }
 
 function showOutcomeModal(isWin, oppLabel, customDesc = '') {
+  triggerScreenShake();
   const me = mySideKey();
   el.overModal.classList.toggle('is-win', isWin);
   el.overModal.classList.toggle('is-lose', !isWin);
@@ -431,7 +547,7 @@ const botCtx = {
   getState: () => state,
   el, summonHero, castSpell, executeAttack,
   checkWinCondition, startPlayerTurn, render, setBanner,
-  SFX, floatNumber, burstElement
+  SFX, floatNumber, burstElement, flashBetweenElements, showEmoteBubble
 };
 
 function advanceTurnState(nextSide) {
@@ -468,7 +584,7 @@ function endPlayerTurn() {
 
   if (online.active) {
     state.turnStartedAt = Date.now();
-    setBanner('Giliran Lawan Online...');
+    state.banner = '';
     render();
     pushOnlineState();
   } else {
@@ -484,7 +600,7 @@ function forcePassToMe() {
   clearSelection();
   advanceTurnState(me);
   state.turnStartedAt = Date.now();
-  setBanner('Waktu lawan habis! Sekarang giliranmu.');
+  state.banner = '';
   render();
   pushOnlineState();
 }
@@ -534,6 +650,13 @@ function onHandCardClick(card) {
     actor.mana -= card.cost;
     actor.hand = actor.hand.filter(c => c.id !== card.id);
     summonHero(me, card);
+    render();
+    if (online.active) pushOnlineState();
+  } else if (card.spellType === 'aoe') {
+    clearSelection();
+    actor.mana -= card.cost;
+    actor.hand = actor.hand.filter(c => c.id !== card.id);
+    castSpell(me, card, 'aoe', null);
     render();
     if (online.active) pushOnlineState();
   } else {
@@ -674,14 +797,69 @@ el.skillBtn.addEventListener('click', () => {
   ensureAudio();
   const actor = state[me];
   if (actor.skillUsed || actor.mana < 2) return;
+
+  const cmdId = actor.commanderId || 'light';
+  if (cmdId === 'shadow' && actor.board.length >= MAX_BOARD) {
+    showTurnToast('Arena Penuh!', true);
+    return;
+  }
+
   clearSelection();
   actor.skillUsed = true;
   actor.mana -= 2;
-  state[opp].hp = Math.max(0, state[opp].hp - 2);
-  SFX.spell();
-  floatNumber(el.enemyCommander, '-2', 'dmg');
-  burstElement(el.enemyCommander, ['#38bdf8', '#fde047', '#ffffff'], 24);
-  setBanner('Sinar Taktis mengenai Komandan lawan (-2 HP)!');
+
+  if (cmdId === 'nature') {
+    const healed = Math.min(MAX_HP - actor.hp, 3);
+    actor.hp += healed;
+    SFX.heal();
+    floatNumber(el.playerCommander, '+' + (healed || 3), 'heal');
+    burstElement(el.playerCommander, ['#4ade80', '#fde047', '#ffffff'], 22);
+    state.lastAction = {
+      type: 'skill',
+      skillType: 'nature',
+      label: '💚 Pulih +3',
+      side: me,
+      toSide: me,
+      dmg: 0,
+      at: Date.now()
+    };
+  } else if (cmdId === 'shadow') {
+    summonHero(me, {
+      key: 'wolf',
+      name: 'Serigala Bayangan',
+      kind: 'hero',
+      cost: 0,
+      atk: 2,
+      hp: 1,
+      rush: true,
+      art: HERO_ART.wolf
+    });
+    state.lastAction = {
+      type: 'skill',
+      skillType: 'shadow',
+      label: '🐺 Panggil Serigala',
+      side: me,
+      toSide: me,
+      dmg: 0,
+      at: Date.now()
+    };
+  } else {
+    state[opp].hp = Math.max(0, state[opp].hp - 2);
+    SFX.spell();
+    flashBetweenElements(el.playerCommander, el.enemyCommander, '#38bdf8');
+    floatNumber(el.enemyCommander, '-2', 'dmg');
+    burstElement(el.enemyCommander, ['#38bdf8', '#fde047', '#ffffff'], 24);
+    state.lastAction = {
+      type: 'skill',
+      skillType: 'light',
+      label: '⚡ Sinar',
+      side: me,
+      toSide: opp,
+      dmg: 2,
+      at: Date.now()
+    };
+  }
+
   checkWinCondition();
   render();
   if (online.active) pushOnlineState();
@@ -691,12 +869,33 @@ let localTurnStartMs = Date.now();
 let lastTurnKey = '';
 
 function updateOnlineTurnTimer() {
-  if (!online.active || !online.connected || !state || state.gameOver) {
+  const homeVisible = el.homeScreen && !el.homeScreen.classList.contains('hidden');
+  if (homeVisible || !state || state.gameOver || (online.active && !online.connected)) {
     lastTurnKey = '';
     el.onlineTimerTrack.classList.remove('visible', 'urgent');
+    if (el.playerTimerTrack) el.playerTimerTrack.classList.remove('visible', 'urgent');
     return;
   }
   el.onlineTimerTrack.classList.add('visible');
+  if (el.playerTimerTrack) el.playerTimerTrack.classList.add('visible');
+
+  const isMyTurn = state.activeSide === mySideKey();
+
+  // Saat lawan Bot: bar biru statis 100% sebagai penanda giliran tanpa hitung mundur
+  if (!online.active) {
+    lastTurnKey = '';
+    el.onlineTimerTrack.classList.remove('urgent');
+    if (el.playerTimerTrack) el.playerTimerTrack.classList.remove('urgent');
+    if (isMyTurn) {
+      if (el.playerTimerFill) el.playerTimerFill.style.width = '100%';
+      el.onlineTimerFill.style.width = '0%';
+    } else {
+      el.onlineTimerFill.style.width = '100%';
+      if (el.playerTimerFill) el.playerTimerFill.style.width = '0%';
+    }
+    return;
+  }
+
   const turnKey = state.turnNumber + ':' + state.activeSide + ':' + online.roomCode;
   if (turnKey !== lastTurnKey) {
     lastTurnKey = turnKey;
@@ -706,14 +905,24 @@ function updateOnlineTurnTimer() {
   const totalMs = TURN_DURATION_SEC * 1000;
   const elapsedMs = Date.now() - localTurnStartMs;
   const remMs = totalMs - elapsedMs;
-  const pct = Math.max(0, Math.min(100, (remMs / totalMs) * 100));
-  el.onlineTimerFill.style.width = pct.toFixed(1) + '%';
-  el.onlineTimerTrack.classList.toggle('urgent', remMs <= 10000 && state.activeSide === mySideKey());
+  const pct = Math.max(0, Math.min(100, (remMs / totalMs) * 100)).toFixed(1) + '%';
+  const isUrgent = remMs <= 10000;
 
-  if (remMs <= 0 && state.activeSide === mySideKey()) {
-    setBanner('Waktu habis! Giliran berakhir otomatis.');
+  if (isMyTurn) {
+    if (el.playerTimerFill) el.playerTimerFill.style.width = pct;
+    if (el.playerTimerTrack) el.playerTimerTrack.classList.toggle('urgent', isUrgent);
+    el.onlineTimerFill.style.width = '0%';
+    el.onlineTimerTrack.classList.remove('urgent');
+  } else {
+    el.onlineTimerFill.style.width = pct;
+    el.onlineTimerTrack.classList.toggle('urgent', isUrgent);
+    if (el.playerTimerFill) el.playerTimerFill.style.width = '0%';
+    if (el.playerTimerTrack) el.playerTimerTrack.classList.remove('urgent');
+  }
+
+  if (remMs <= 0 && isMyTurn) {
     endPlayerTurn();
-  } else if (remMs <= -3000 && state.activeSide !== mySideKey()) {
+  } else if (remMs <= -3000 && !isMyTurn) {
     forcePassToMe();
   }
 }
@@ -730,7 +939,20 @@ el.emoteMenu.querySelectorAll('.emote-opt').forEach((btn) => {
   btn.addEventListener('click', (e) => {
     e.stopPropagation();
     ensureAudio();
-    sendOnlineEmote(btn.getAttribute('data-emote'));
+    const text = btn.getAttribute('data-emote');
+    if (online.active && online.connected) {
+      sendOnlineEmote(text);
+    } else {
+      showEmoteBubble(el.playerCommander, text);
+      const botReplies = ['👹 Menarik!', '🔥 Seru!', '😈 Hati-hati!', '🤝 GG'];
+      const reply = botReplies[Math.floor(Math.random() * botReplies.length)];
+      setTimeout(() => {
+        if (!online.active && !state.gameOver && el.homeScreen.classList.contains('hidden')) {
+          showEmoteBubble(el.enemyCommander, reply);
+          SFX.turn();
+        }
+      }, 750);
+    }
     el.emoteMenu.classList.remove('open');
   });
 });
@@ -771,10 +993,16 @@ el.rulesModal.addEventListener('click', (e) => {
 function syncSettingsUI() {
   const sfxPct = Math.round(getSfxVolume() * 100);
   const musicPct = Math.round(getMusicVolume() * 100);
+  const activeTheme = getMusicTheme();
   if (el.sfxVolumeRange) el.sfxVolumeRange.value = String(sfxPct);
   if (el.sfxVolumeVal) el.sfxVolumeVal.textContent = sfxPct + '%';
   if (el.musicVolumeRange) el.musicVolumeRange.value = String(musicPct);
   if (el.musicVolumeVal) el.musicVolumeVal.textContent = musicPct + '%';
+  if (el.musicThemePills) {
+    el.musicThemePills.querySelectorAll('.theme-pill').forEach((btn) => {
+      btn.classList.toggle('active', btn.getAttribute('data-theme') === activeTheme);
+    });
+  }
 }
 
 syncSettingsUI();
@@ -811,6 +1039,17 @@ el.musicVolumeRange.addEventListener('input', (e) => {
   setMusicVolume(pct / 100);
   el.musicVolumeVal.textContent = pct + '%';
 });
+
+if (el.musicThemePills) {
+  el.musicThemePills.querySelectorAll('.theme-pill').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      ensureAudio();
+      setMusicTheme(btn.getAttribute('data-theme'));
+      syncSettingsUI();
+      SFX.turn();
+    });
+  });
+}
 
 el.playAgainBtn.addEventListener('click', () => {
   ensureAudio();
@@ -868,8 +1107,9 @@ function startCardDrag(e, card, sourceEl) {
 
   ensureAudio();
   const rect = sourceEl.getBoundingClientRect();
+  const isDirectDrop = card.kind === 'hero' || card.spellType === 'aoe';
   dragState = {
-    mode: card.kind === 'hero' ? 'summon' : 'spell',
+    mode: isDirectDrop ? 'summon' : 'spell',
     isHandCard: true,
     pointerType: e.pointerType || 'mouse',
     card, sourceEl, ghostEl: null, pointerId: e.pointerId,
@@ -998,16 +1238,22 @@ window.addEventListener('pointerup', (e) => {
   if (ds.mode === 'summon') {
     const bfRect = document.querySelector('.battlefield').getBoundingClientRect();
     if (isPointInRect(e.clientX, e.clientY, bfRect)) {
-      if (actor.mana >= ds.card.cost && actor.board.length < MAX_BOARD) {
+      if (ds.card.kind === 'hero' && actor.mana >= ds.card.cost && actor.board.length < MAX_BOARD) {
         clearSelection();
         actor.mana -= ds.card.cost;
         actor.hand = actor.hand.filter(c => c.id !== ds.card.id);
         summonHero(me, ds.card);
         render();
         if (online.active) pushOnlineState();
+      } else if (ds.card.spellType === 'aoe' && actor.mana >= ds.card.cost) {
+        clearSelection();
+        actor.mana -= ds.card.cost;
+        actor.hand = actor.hand.filter(c => c.id !== ds.card.id);
+        castSpell(me, ds.card, 'aoe', null);
+        render();
+        if (online.active) pushOnlineState();
       }
     } else {
-      setBanner('Pemanggilan dibatalkan.');
       render();
     }
     return;
@@ -1092,28 +1338,28 @@ function buildUnitEl(unit, side) {
   if (isPlayer && isMyTurn) {
     if (pendingSpell && pendingSpell.spellType === 'buff') cls += ' heal-targetable';
     else if (unit.canAttack && !unit.frozen) cls += ' ready';
+    else if (!unit.canAttack && !unit.frozen) cls += ' tired';
     if (state.selectedAttackerId === unit.id) cls += ' selected';
   }
 
   if (!isPlayer && isMyTurn) {
     if (pendingSpell && pendingSpell.spellType === 'damage') cls += ' targetable';
     else if (state.selectedAttackerId && (!enemyGuardActive || unit.guard)) cls += ' targetable';
+    else if (enemyGuardActive && !unit.guard) cls += ' tired';
   }
 
   div.className = cls;
   div.setAttribute('data-unit-id', String(unit.id));
 
   const tags = [];
-  if (unit.guard) tags.push('<span class="tag tag-guard">Tameng</span>');
-  if (unit.rush && unit.justSummoned) tags.push('<span class="tag tag-rush">Kilat</span>');
-  if (!unit.canAttack && !unit.frozen && isPlayer && isMyTurn) {
-    tags.push('<span class="tag tag-sleep">Selesai</span>');
-  }
+  if (unit.guard) tags.push('<span class="tag tag-guard" title="Tameng: Wajib diserang dulu">🛡️</span>');
+  if (unit.rush && unit.justSummoned) tags.push('<span class="tag tag-rush" title="Kilat: Langsung bisa menyerang">⚡</span>');
+  if (unit.lifesteal) tags.push('<span class="tag tag-lifesteal" title="Serap: Pulihkan HP Komandan">🩸</span>');
+  if (unit.frozen) tags.push('<span class="tag tag-frozen" title="Beku: Tidak bisa menyerang">❄️</span>');
 
   div.innerHTML =
     '<img class="unit-art" draggable="false" src="' + unit.art + '" alt="' + unit.name + '" />' +
     '<div class="unit-body">' +
-      '<div class="unit-name">' + unit.name + '</div>' +
       '<div class="unit-tags">' + tags.join('') + '</div>' +
     '</div>' +
     '<div class="stat-orb atk" title="Serangan">' + unit.atk + '</div>' +
@@ -1132,13 +1378,25 @@ function buildUnitEl(unit, side) {
   return div;
 }
 
+let prevTurnAnnounceKey = '';
+
+function showTurnToast(label, isOpp = false) {
+  document.querySelectorAll('.turn-toast').forEach(n => n.remove());
+  const toast = document.createElement('div');
+  toast.className = 'turn-toast' + (isOpp ? ' opp' : '');
+  toast.textContent = label;
+  const host = document.querySelector('.board-divider') || document.body;
+  host.appendChild(toast);
+  setTimeout(() => toast.remove(), 1180);
+}
+
 function render() {
   const me = mySideKey();
   const opp = oppSideKey();
   const p = state[me];
   const e = state[opp];
   const isMyTurn = state.activeSide === me && !state.gameOver && (!online.active || online.connected);
-  const pendingSpell = state.pendingSpellId
+  const pendingSpell = state.pendingSpellId && Array.isArray(p.hand)
     ? p.hand.find(c => c.id === state.pendingSpellId)
     : null;
 
@@ -1150,13 +1408,31 @@ function render() {
     : 'Komandan Kamu';
 
   el.turnPill.textContent = 'Giliran ' + state.turnNumber + ' • ' + (isMyTurn ? 'Giliran Kamu' : (online.active ? 'Giliran Lawan' : 'Giliran Bot'));
-  el.statusBanner.textContent = state.banner;
+
+  const homeVisible = el.homeScreen && !el.homeScreen.classList.contains('hidden');
+  const inMatch = !homeVisible && !state.gameOver && (!online.active || online.connected);
+  if (el.emoteWrap) {
+    el.emoteWrap.classList.toggle('visible', !homeVisible && (!online.active || online.connected));
+  }
+  if (inMatch) {
+    const announceKey = state.turnNumber + ':' + state.activeSide + ':' + (online.active ? online.roomCode : 'bot');
+    if (announceKey !== prevTurnAnnounceKey) {
+      prevTurnAnnounceKey = announceKey;
+      if (isMyTurn) {
+        showTurnToast('⚔️ GILIRANMU!', false);
+      } else {
+        showTurnToast(online.active ? '⏳ GILIRAN LAWAN' : '🤖 GILIRAN BOT', true);
+      }
+    }
+  } else {
+    prevTurnAnnounceKey = '';
+  }
 
   el.enemyHpText.textContent = e.hp + ' / ' + MAX_HP;
   el.enemyHpBar.style.width = Math.max(0, (e.hp / MAX_HP) * 100) + '%';
   el.enemyManaText.textContent = e.mana + '/' + e.maxMana;
   renderGems(el.enemyManaGems, e.mana, e.maxMana);
-  el.enemyHandInfo.textContent = 'Tangan: ' + e.hand.length + ' • Dek: ' + e.deck.length;
+  el.enemyHandInfo.textContent = 'Tangan: ' + (e.hand ? e.hand.length : 0) + ' • Dek: ' + (e.deck ? e.deck.length : 0);
 
   const enemyCmdTargetable = isMyTurn && (
     (pendingSpell && pendingSpell.spellType === 'damage') ||
@@ -1169,7 +1445,7 @@ function render() {
   el.playerHpBar.style.width = Math.max(0, (p.hp / MAX_HP) * 100) + '%';
   el.playerManaText.textContent = p.mana + '/' + p.maxMana;
   renderGems(el.playerManaGems, p.mana, p.maxMana);
-  el.playerDeckInfo.textContent = 'Dek: ' + p.deck.length + ' • Menang: ' + totalWins;
+  el.playerDeckInfo.textContent = 'Dek: ' + (p.deck ? p.deck.length : 0) + ' • Menang: ' + totalWins;
   if (el.homeWinsChip) el.homeWinsChip.textContent = '🏆 Total Kemenangan: ' + totalWins;
 
   const playerCmdHeal = isMyTurn && pendingSpell && pendingSpell.spellType === 'buff';
@@ -1177,13 +1453,13 @@ function render() {
   el.playerCommander.classList.toggle('heal-targetable', !!playerCmdHeal);
 
   el.enemyBoard.innerHTML = '';
-  e.board.forEach(u => el.enemyBoard.appendChild(buildUnitEl(u, 'enemy')));
+  (e.board || []).forEach(u => el.enemyBoard.appendChild(buildUnitEl(u, 'enemy')));
 
   el.playerBoard.innerHTML = '';
-  p.board.forEach(u => el.playerBoard.appendChild(buildUnitEl(u, 'player')));
+  (p.board || []).forEach(u => el.playerBoard.appendChild(buildUnitEl(u, 'player')));
 
   el.playerHand.innerHTML = '';
-  p.hand.forEach(card => {
+  (p.hand || []).forEach(card => {
     const canAfford = isMyTurn && card.cost <= p.mana && (card.kind === 'spell' || p.board.length < MAX_BOARD);
     const div = document.createElement('div');
     div.className = 'hand-card ' + (canAfford ? 'playable' : 'unplayable') + (state.pendingSpellId === card.id ? ' selected' : '');
@@ -1215,9 +1491,18 @@ function render() {
     el.playerHand.appendChild(div);
   });
 
-  el.skillBtn.disabled = !isMyTurn || p.skillUsed || p.mana < 2;
-  el.skillBtn.textContent = p.skillUsed ? '⚡ Sinar (Terpakai)' : '⚡ Sinar (2💎)';
+  const myCmd = COMMANDERS[p.commanderId || 'light'] || COMMANDERS.light;
+  const oppCmd = COMMANDERS[e.commanderId || 'light'] || COMMANDERS.light;
+  const pAvatar = el.playerCommander.querySelector('.cmd-avatar');
+  const eAvatar = el.enemyCommander.querySelector('.cmd-avatar');
+  if (pAvatar) pAvatar.textContent = myCmd.icon;
+  if (eAvatar) eAvatar.textContent = online.active ? oppCmd.icon : '👹';
+
+  el.skillBtn.disabled = !isMyTurn || p.skillUsed || p.mana < 2 || (myCmd.id === 'shadow' && p.board.length >= MAX_BOARD);
+  el.skillBtn.textContent = p.skillUsed ? myCmd.skillUsedLabel : myCmd.skillLabel;
+  el.skillBtn.title = myCmd.skillDesc;
   el.endTurnBtn.disabled = !isMyTurn;
+  el.endTurnBtn.textContent = isMyTurn ? 'Akhiri Giliran' : (online.active ? '⏳ Giliran Lawan' : '⏳ Giliran Bot');
   MusicEngine.syncToGameState();
 }
 
@@ -1227,7 +1512,7 @@ initOnline({
   el,
   getState: () => state,
   setState: (s) => { state = s; },
-  startGame, clearSelection, checkWinCondition, render, setBanner, SFX, floatNumber
+  startGame, clearSelection, checkWinCondition, render, setBanner, SFX, floatNumber, burstElement, flashBetweenElements, getSelectedCommander
 });
 
 window.addEventListener('resize', resizeCanvas);
@@ -1255,6 +1540,7 @@ function goToHome() {
     el.emoteWrap.classList.remove('visible');
     el.emoteMenu.classList.remove('open');
     el.onlineTimerTrack.classList.remove('visible', 'urgent');
+    if (el.playerTimerTrack) el.playerTimerTrack.classList.remove('visible', 'urgent');
   }
   clearBotTimers();
   el.homeScreen.classList.remove('hidden');

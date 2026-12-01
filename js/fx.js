@@ -1,6 +1,7 @@
 let canvas = null;
 let ctx = null;
 let particles = [];
+let trails = [];
 let rafId = null;
 let getDragStateFn = () => null;
 
@@ -55,6 +56,55 @@ export function floatNumber(domEl, text, cls = 'dmg') {
   setTimeout(() => div.remove(), 860);
 }
 
+export function flashBetweenElements(fromEl, toEl, color = '#ef4444') {
+  if (!fromEl || !toEl) return;
+  const r1 = fromEl.getBoundingClientRect();
+  const r2 = toEl.getBoundingClientRect();
+  trails.push({
+    x1: r1.left + r1.width / 2,
+    y1: r1.top + r1.height / 2,
+    x2: r2.left + r2.width / 2,
+    y2: r2.top + r2.height / 2,
+    color,
+    alpha: 1
+  });
+}
+
+function drawTrails() {
+  for (let i = trails.length - 1; i >= 0; i--) {
+    const tr = trails[i];
+    tr.alpha -= 0.026;
+    if (tr.alpha <= 0) {
+      trails.splice(i, 1);
+      continue;
+    }
+    ctx.save();
+    const mx = (tr.x1 + tr.x2) / 2;
+    const my = Math.min(tr.y1, tr.y2) - 36;
+    ctx.globalAlpha = Math.max(0, tr.alpha);
+    ctx.strokeStyle = tr.color;
+    ctx.lineWidth = 5;
+    ctx.lineCap = 'round';
+    ctx.shadowColor = tr.color;
+    ctx.shadowBlur = 16;
+    ctx.beginPath();
+    ctx.moveTo(tr.x1, tr.y1);
+    ctx.quadraticCurveTo(mx, my, tr.x2, tr.y2);
+    ctx.stroke();
+
+    const angle = Math.atan2(tr.y2 - my, tr.x2 - mx);
+    const headLen = 15;
+    ctx.fillStyle = tr.color;
+    ctx.beginPath();
+    ctx.moveTo(tr.x2, tr.y2);
+    ctx.lineTo(tr.x2 - headLen * Math.cos(angle - Math.PI / 6), tr.y2 - headLen * Math.sin(angle - Math.PI / 6));
+    ctx.lineTo(tr.x2 - headLen * Math.cos(angle + Math.PI / 6), tr.y2 - headLen * Math.sin(angle + Math.PI / 6));
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
+  }
+}
+
 function drawDragArrow() {
   const dragState = getDragStateFn();
   if (!dragState || !dragState.active) return;
@@ -103,6 +153,7 @@ function drawDragArrow() {
 function tickCanvas() {
   ctx.clearRect(0, 0, window.innerWidth, window.innerHeight);
   drawDragArrow();
+  drawTrails();
   for (let i = particles.length - 1; i >= 0; i--) {
     const p = particles[i];
     p.x += p.vx;

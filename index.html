@@ -31,6 +31,24 @@
 
       <div class="home-stats-chip" id="homeWinsChip">🏆 Total Kemenangan: 0</div>
 
+      <div class="cmd-picker" id="commanderPicker" aria-label="Pilih Komandan">
+        <button class="cmd-pick active" type="button" data-cmd="light">
+          <span class="cmd-pick-ico">🛡️</span>
+          <strong>Kesatria</strong>
+          <small>⚡ 2 dmg</small>
+        </button>
+        <button class="cmd-pick" type="button" data-cmd="nature">
+          <span class="cmd-pick-ico">🌿</span>
+          <strong>Tabib</strong>
+          <small>💚 +3 HP</small>
+        </button>
+        <button class="cmd-pick" type="button" data-cmd="shadow">
+          <span class="cmd-pick-ico">🐺</span>
+          <strong>Bayangan</strong>
+          <small>🐺 2/1 Kilat</small>
+        </button>
+      </div>
+
       <div class="home-actions">
         <button class="btn btn-gold home-btn-lg" id="playBotBtn" type="button">⚔️ Main Lawan Bot</button>
         <button class="btn btn-online home-btn-lg" id="onlineBtn" type="button">🌐 Online 1v1</button>
@@ -98,8 +116,6 @@
 
       <div class="board-divider">
         <div class="divider-line"></div>
-        <div class="status-banner" id="statusBanner">Panggil pahlawanmu atau serang musuh!</div>
-        <div class="divider-line"></div>
       </div>
 
       <div class="board-row" id="playerBoard" aria-label="Arena Kamu"></div>
@@ -127,6 +143,10 @@
         <div class="deck-pill" id="playerDeckInfo">Dek: 16 • Menang: 0</div>
       </div>
     </section>
+
+    <div class="online-timer-track" id="playerTimerTrack" aria-label="Sisa waktu giliranmu">
+      <div class="online-timer-fill" id="playerTimerFill"></div>
+    </div>
 
     <!-- Hand & Action Controls -->
     <section class="hand-dock" aria-label="Kartu di Tangan">
@@ -169,10 +189,20 @@
         </div>
         <div class="setting-item">
           <div class="setting-head">
-            <label for="musicVolumeRange">🎵 Volume Musik Lo-Fi</label>
+            <label for="musicVolumeRange">🎵 Volume Musik</label>
             <span class="setting-val" id="musicVolumeVal">100%</span>
           </div>
           <input class="setting-range" id="musicVolumeRange" type="range" min="0" max="100" step="1" value="100" />
+        </div>
+        <div class="setting-item">
+          <div class="setting-head">
+            <span>🎼 Varian Musik</span>
+          </div>
+          <div class="theme-pills" id="musicThemePills">
+            <button class="theme-pill" type="button" data-theme="tavern">☕ Santai</button>
+            <button class="theme-pill" type="button" data-theme="epic">⚔️ Epik</button>
+            <button class="theme-pill" type="button" data-theme="mystic">🌙 Mistis</button>
+          </div>
         </div>
       </div>
       <div class="modal-footer">

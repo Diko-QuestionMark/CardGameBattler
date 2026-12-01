@@ -1,4 +1,4 @@
-import { CARD_TEMPLATES, DEFAULT_FB_URL } from './data.js';
+import { CARD_TEMPLATES, HERO_ART, DEFAULT_FB_URL } from './data.js';
 
 export const TURN_DURATION_SEC = 45;
 const ROOM_IDLE_TTL_MS = 2 * 60 * 1000; // Toleransi 2 menit tanpa aktivitas host
@@ -19,6 +19,7 @@ export const online = {
 let deps = {};
 let lastHeartbeatAt = 0;
 let lastEmoteAt = 0;
+let lastActionAt = 0;
 let rematchStarting = false;
 let eventSource = null;
 let heartbeatTimer = null;
@@ -226,9 +227,9 @@ function restoreArtFromSync(st) {
     st[side].deck = toArray(st[side].deck);
     st[side].hand = toArray(st[side].hand);
     st[side].board = toArray(st[side].board);
-    st[side].deck.forEach(c => { if (byKey[c.key] && byKey[c.key].art) c.art = byKey[c.key].art; });
-    st[side].hand.forEach(c => { if (byKey[c.key] && byKey[c.key].art) c.art = byKey[c.key].art; });
-    st[side].board.forEach(u => { if (byKey[u.key] && byKey[u.key].art) u.art = byKey[u.key].art; });
+    st[side].deck.forEach(c => { if ((byKey[c.key] && byKey[c.key].art) || HERO_ART[c.key]) c.art = (byKey[c.key] && byKey[c.key].art) || HERO_ART[c.key]; });
+    st[side].hand.forEach(c => { if ((byKey[c.key] && byKey[c.key].art) || HERO_ART[c.key]) c.art = (byKey[c.key] && byKey[c.key].art) || HERO_ART[c.key]; });
+    st[side].board.forEach(u => { if ((byKey[u.key] && byKey[u.key].art) || HERO_ART[u.key]) u.art = (byKey[u.key] && byKey[u.key].art) || HERO_ART[u.key]; });
   });
   return st;
 }
@@ -296,6 +297,112 @@ function applySsePatch(target, pathStr, value, isPatch) {
   return root;
 }
 
+function replayRemoteAction(curState, nextState) {
+  const { el } = deps;
+  if (!el) return false;
+
+  // Ledakkan partikel untuk kartu yang hancur sebelum render() menghapusnya
+  ['player', 'enemy'].forEach((side) => {
+    const prevBoard = (curState[side] && curState[side].board) || [];
+    const nextIds = new Set(((nextState[side] && nextState[side].board) || []).map(u => u.id));
+    prevBoard.forEach((u) => {
+      if (!nextIds.has(u.id)) {
+        const dom = document.querySelector('[data-unit-id="' + u.id + '"]');
+        if (dom && deps.burstElement) {
+          deps.burstElement(dom, ['#ef4444', '#f97316', '#fde047'], 24);
+        }
+      }
+    });
+  });
+
+  const act = nextState.lastAction;
+  if (!act || !act.at || act.at <= lastActionAt) return false;
+  lastActionAt = act.at;
+
+  const cmdFor = (side) => (side === mySideKey() ? el.playerCommander : el.enemyCommander);
+  const unitOrCmd = (side, type, id) => {
+    if (type === 'unit' && id) {
+      return document.querySelector('[data-unit-id="' + id + '"]') || cmdFor(side);
+    }
+    return cmdFor(side);
+  };
+
+  if (act.type === 'attack') {
+    const fromEl = document.querySelector('[data-unit-id="' + act.fromId + '"]') || cmdFor(act.side);
+    const toEl = unitOrCmd(act.toSide, act.toType, act.toId);
+    if (deps.flashBetweenElements) deps.flashBetweenElements(fromEl, toEl, '#ef4444');
+    if (deps.SFX) deps.SFX.hit();
+    if (toEl) {
+      if (deps.floatNumber) deps.floatNumber(toEl, '-' + act.dmg, 'dmg');
+      if (deps.burstElement) deps.burstElement(toEl, ['#ef4444', '#f97316', '#ffffff'], 20);
+    }
+    if (act.counterDmg > 0 && fromEl && deps.floatNumber) {
+      deps.floatNumber(fromEl, '-' + act.counterDmg, 'dmg');
+    }
+    return true;
+  }
+
+  if (act.type === 'spell') {
+    const fromEl = cmdFor(act.side);
+    const targetSide = act.spellType === 'buff' ? act.side : (act.side === 'player' ? 'enemy' : 'player');
+    if (act.spellType === 'aoe') {
+      const targetBoard = (curState[targetSide] && curState[targetSide].board) || [];
+      if (deps.SFX) deps.SFX.spell();
+      targetBoard.forEach((u) => {
+        const uEl = document.querySelector('[data-unit-id="' + u.id + '"]');
+        if (deps.flashBetweenElements) deps.flashBetweenElements(fromEl, uEl || cmdFor(targetSide), '#f97316');
+        if (deps.floatNumber) deps.floatNumber(uEl, '-' + act.val, 'dmg');
+        if (deps.burstElement) deps.burstElement(uEl, ['#38bdf8', '#f97316', '#fde047'], 18);
+      });
+      showEmoteBubble(cmdFor(targetSide), (act.cardIcon || '🌩️') + ' ' + act.cardName);
+      return true;
+    }
+    const toEl = unitOrCmd(targetSide, act.toType, act.toId);
+    const color = act.spellType === 'buff' ? '#22c55e' : '#f97316';
+    if (deps.flashBetweenElements) deps.flashBetweenElements(fromEl, toEl, color);
+    if (deps.SFX) (act.spellType === 'buff' ? deps.SFX.heal() : deps.SFX.spell());
+    if (toEl) {
+      showEmoteBubble(toEl, (act.cardIcon || '✨') + ' ' + act.cardName);
+      if (deps.floatNumber) {
+        if (act.spellType === 'damage') deps.floatNumber(toEl, '-' + act.val, 'dmg');
+        else if (act.toType === 'commander') deps.floatNumber(toEl, '+' + act.val, 'heal');
+        else deps.floatNumber(toEl, String(act.val), 'buff');
+      }
+      if (deps.burstElement) {
+        deps.burstElement(toEl, act.spellType === 'buff' ? ['#4ade80', '#fde047', '#ffffff'] : ['#f97316', '#ef4444', '#fde047'], 22);
+      }
+    }
+    return true;
+  }
+
+  if (act.type === 'skill') {
+    const fromEl = cmdFor(act.side);
+    const toEl = cmdFor(act.toSide);
+    if (act.skillType === 'nature') {
+      if (deps.SFX) deps.SFX.heal();
+      if (toEl) {
+        showEmoteBubble(toEl, act.label || '💚 Pulih +3');
+        if (deps.floatNumber) deps.floatNumber(toEl, '+3', 'heal');
+        if (deps.burstElement) deps.burstElement(toEl, ['#4ade80', '#fde047', '#ffffff'], 20);
+      }
+    } else if (act.skillType === 'shadow') {
+      if (deps.SFX) deps.SFX.summon();
+      if (fromEl) showEmoteBubble(fromEl, act.label || '🐺 Panggil Serigala');
+    } else {
+      if (deps.flashBetweenElements) deps.flashBetweenElements(fromEl, toEl, '#38bdf8');
+      if (deps.SFX) deps.SFX.spell();
+      if (toEl) {
+        showEmoteBubble(toEl, act.label || '⚡ Sinar');
+        if (deps.floatNumber) deps.floatNumber(toEl, '-' + (act.dmg || 2), 'dmg');
+        if (deps.burstElement) deps.burstElement(toEl, ['#38bdf8', '#fde047', '#ffffff'], 22);
+      }
+    }
+    return true;
+  }
+
+  return false;
+}
+
 function handleRoomSnapshot(data) {
   if (!online.active || !data || !data.state) return;
   const { el } = deps;
@@ -308,6 +415,7 @@ function handleRoomSnapshot(data) {
     el.roomPillBar.classList.add('visible');
     if (el.emoteWrap) el.emoteWrap.classList.add('visible');
     if (el.onlineTimerTrack) el.onlineTimerTrack.classList.add('visible');
+    if (el.playerTimerTrack) el.playerTimerTrack.classList.add('visible');
     deps.setBanner('Temanmu bergabung! Duel 1v1 dimulai — Giliran Pemain 1.');
     deps.render();
   }
@@ -407,18 +515,21 @@ function handleRoomSnapshot(data) {
       deps.render();
       return;
     }
+    const replayed = replayRemoteAction(curState, nextState);
     if (!wasGameOver && nextState.gameOver) {
       nextState.gameOver = false;
     }
     deps.setState(nextState);
     deps.clearSelection();
-    if (nextState[mySideKey()].hp < prevHpMe) {
-      deps.SFX.hit();
-      deps.floatNumber(el.playerCommander, '-' + (prevHpMe - nextState[mySideKey()].hp), 'dmg');
-    }
-    if (nextState[oppSideKey()].hp < prevHpOpp) {
-      deps.SFX.hit();
-      deps.floatNumber(el.enemyCommander, '-' + (prevHpOpp - nextState[oppSideKey()].hp), 'dmg');
+    if (!replayed) {
+      if (nextState[mySideKey()].hp < prevHpMe) {
+        deps.SFX.hit();
+        deps.floatNumber(el.playerCommander, '-' + (prevHpMe - nextState[mySideKey()].hp), 'dmg');
+      }
+      if (nextState[oppSideKey()].hp < prevHpOpp) {
+        deps.SFX.hit();
+        deps.floatNumber(el.enemyCommander, '-' + (prevHpOpp - nextState[oppSideKey()].hp), 'dmg');
+      }
     }
     deps.checkWinCondition();
     deps.render();
@@ -491,6 +602,7 @@ export async function createOnlineRoom() {
   online.opponentLeft = false;
   rematchStarting = false;
   lastEmoteAt = Date.now();
+  lastActionAt = Date.now();
 
   deps.startGame(true);
   const state = deps.getState();
@@ -635,10 +747,13 @@ export async function joinOnlineRoom(overrideCode) {
     const joinNow = Date.now();
     lastHeartbeatAt = joinNow;
     lastEmoteAt = joinNow;
+    lastActionAt = joinNow;
 
     const nextState = restoreArtFromSync(data.state);
     nextState.rev = (data.rev || 1) + 1;
     nextState.turnStartedAt = joinNow;
+    nextState.enemy = nextState.enemy || {};
+    nextState.enemy.commanderId = deps.getSelectedCommander ? deps.getSelectedCommander() : 'light';
     nextState.banner = 'Terhubung ke Room ' + code + '! Menunggu giliran Pemain 1.';
     deps.setState(nextState);
 
@@ -659,6 +774,7 @@ export async function joinOnlineRoom(overrideCode) {
     el.roomPillBar.classList.add('visible');
     if (el.emoteWrap) el.emoteWrap.classList.add('visible');
     if (el.onlineTimerTrack) el.onlineTimerTrack.classList.add('visible');
+    if (el.playerTimerTrack) el.playerTimerTrack.classList.add('visible');
     el.homeScreen.classList.add('hidden');
     el.onlineModal.classList.remove('open');
     startOnlineSync();
@@ -703,6 +819,8 @@ export function leaveOnlineMode() {
   if (el.emoteWrap) el.emoteWrap.classList.remove('visible');
   if (el.emoteMenu) el.emoteMenu.classList.remove('open');
   if (el.onlineTimerTrack) el.onlineTimerTrack.classList.remove('visible', 'urgent');
+  if (el.playerTimerTrack) el.playerTimerTrack.classList.remove('visible', 'urgent');
+  lastActionAt = 0;
   el.onlineModal.classList.remove('open');
   deps.startGame(false);
 }

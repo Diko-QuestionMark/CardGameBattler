@@ -1,4 +1,4 @@
-const CACHE_NAME = "duel-pahlawan-v2";
+const CACHE_NAME = "duel-pahlawan-v4";
 const ASSETS = [
   "./",
   "./index.html",
@@ -9,6 +9,8 @@ const ASSETS = [
   "./js/fx.js",
   "./js/main.js",
   "./js/online.js",
+  "./assets/cards/wolf.jpg",
+  "./assets/cards/vampire.jpg",
   "./manifest.json",
   "./icon-192.png",
   "./icon-512.png"

@@ -2,6 +2,7 @@ const MOOD_LABELS = ['Tenang', 'Taktis', 'Sengit', 'Kritis'];
 
 const SFX_VOL_KEY = 'duel_pahlawan_sfx_vol';
 const MUSIC_VOL_KEY = 'duel_pahlawan_music_vol';
+const MUSIC_THEME_KEY = 'duel_pahlawan_music_theme';
 const BASE_MUSIC_GAIN = 0.95;
 
 function loadVolume(key, fallback = 1) {
@@ -55,6 +56,8 @@ export function getMusicVolume() { return musicVolume; }
 export function setMusicVolume(val) {
   MusicEngine.setVolume(val);
 }
+export function getMusicTheme() { return MusicEngine.getTheme(); }
+export function setMusicTheme(id) { MusicEngine.setTheme(id); }
 
 export function ensureAudio() {
   if (!audioCtx) {
@@ -97,53 +100,104 @@ export const SFX = {
 };
 
 export const MusicEngine = (() => {
-  // 4 bagian lagu (16 bar = 256 step) agar melodi & harmoni tidak terasa monoton
-  const SECTIONS = [
-    // Bagian 1: Tema Utama (Nostalgik — Dm9 -> Bbmaj7 -> Gm7 -> A7sus4)
-    {
-      progression: [
-        { root: 146.83, bass: 73.42, chord: [293.66, 349.23, 440.00, 523.25, 659.25], scale: [587.33, 659.25, 698.46, 880.00, 1046.50] },
-        { root: 116.54, bass: 58.27, chord: [233.08, 293.66, 349.23, 440.00, 523.25], scale: [587.33, 698.46, 783.99, 880.00, 1046.50] },
-        { root: 196.00, bass: 98.00, chord: [293.66, 349.23, 392.00, 466.16, 587.33], scale: [587.33, 698.46, 783.99, 880.00, 1174.66] },
-        { root: 220.00, bass: 110.00, chord: [261.63, 329.63, 392.00, 493.88, 587.33], scale: [523.25, 659.25, 783.99, 880.00, 987.77] }
-      ],
-      motifs: [0, 1, 0, 2],
-      harpSteps: [0, 6, 12]
+  const THEMES = {
+    tavern: {
+      label: '☕ Santai',
+      leadWave: 'sine',
+      bpmByLevel: [76, 82, 88, 96],
+      sections: [
+        // Bagian 1: Cmaj7 -> Am9 -> Fmaj7 -> G6 (Hangat & Cozy)
+        {
+          progression: [
+            { root: 130.81, bass: 65.41, chord: [261.63, 329.63, 392.00, 493.88, 587.33], scale: [523.25, 587.33, 659.25, 783.99, 987.77] },
+            { root: 220.00, bass: 55.00, chord: [261.63, 329.63, 392.00, 493.88, 587.33], scale: [523.25, 587.33, 659.25, 783.99, 880.00] },
+            { root: 174.61, bass: 87.31, chord: [261.63, 329.63, 349.23, 440.00, 523.25], scale: [523.25, 659.25, 698.46, 880.00, 1046.50] },
+            { root: 196.00, bass: 98.00, chord: [246.94, 293.66, 329.63, 392.00, 493.88], scale: [587.33, 659.25, 783.99, 880.00, 987.77] }
+          ],
+          motifs: [0, 2, 3, 5],
+          harpSteps: [0, 6, 12]
+        },
+        // Bagian 2: Em7 -> Am9 -> Dm9 -> G13 (Halus & Mengalir)
+        {
+          progression: [
+            { root: 164.81, bass: 82.41, chord: [246.94, 293.66, 329.63, 392.00, 493.88], scale: [587.33, 659.25, 783.99, 880.00, 987.77] },
+            { root: 220.00, bass: 55.00, chord: [261.63, 329.63, 392.00, 493.88, 587.33], scale: [523.25, 659.25, 783.99, 880.00, 1046.50] },
+            { root: 146.83, bass: 73.42, chord: [261.63, 293.66, 349.23, 440.00, 523.25], scale: [587.33, 659.25, 698.46, 880.00, 1046.50] },
+            { root: 196.00, bass: 98.00, chord: [246.94, 293.66, 329.63, 440.00, 493.88], scale: [587.33, 659.25, 783.99, 880.00, 987.77] }
+          ],
+          motifs: [1, 3, 4, 5],
+          harpSteps: [0, 4, 10, 14]
+        }
+      ]
     },
-    // Bagian 2: Pengembaraan (Cerah & Terbuka — Fmaj7 -> C/E -> Dm7 -> Bbmaj7)
-    {
-      progression: [
-        { root: 174.61, bass: 87.31, chord: [261.63, 329.63, 349.23, 440.00, 523.25], scale: [523.25, 659.25, 698.46, 880.00, 1046.50] },
-        { root: 164.81, bass: 82.41, chord: [261.63, 329.63, 392.00, 493.88, 587.33], scale: [523.25, 659.25, 783.99, 987.77, 1174.66] },
-        { root: 146.83, bass: 73.42, chord: [261.63, 293.66, 349.23, 440.00, 523.25], scale: [587.33, 659.25, 698.46, 880.00, 1046.50] },
-        { root: 116.54, bass: 58.27, chord: [233.08, 293.66, 349.23, 440.00, 587.33], scale: [587.33, 698.46, 783.99, 880.00, 1174.66] }
-      ],
-      motifs: [3, 4, 3, 5],
-      harpSteps: [0, 4, 10, 14]
+    epic: {
+      label: '⚔️ Epik',
+      leadWave: 'triangle',
+      bpmByLevel: [84, 92, 102, 112],
+      sections: [
+        // Bagian 1: Em -> C -> G -> D (Heroik)
+        {
+          progression: [
+            { root: 164.81, bass: 82.41, chord: [246.94, 329.63, 392.00, 493.88, 587.33], scale: [659.25, 739.99, 783.99, 987.77, 1174.66] },
+            { root: 130.81, bass: 65.41, chord: [261.63, 329.63, 392.00, 493.88, 587.33], scale: [659.25, 783.99, 880.00, 987.77, 1174.66] },
+            { root: 196.00, bass: 98.00, chord: [246.94, 293.66, 392.00, 493.88, 587.33], scale: [587.33, 659.25, 783.99, 987.77, 1174.66] },
+            { root: 146.83, bass: 73.42, chord: [220.00, 293.66, 369.99, 440.00, 587.33], scale: [587.33, 739.99, 880.00, 987.77, 1174.66] }
+          ],
+          motifs: [7, 4, 7, 2],
+          harpSteps: [0, 4, 8, 12]
+        },
+        // Bagian 2: Am -> Em -> C -> B7 (Klimaks)
+        {
+          progression: [
+            { root: 220.00, bass: 110.00, chord: [261.63, 329.63, 392.00, 440.00, 523.25], scale: [659.25, 783.99, 880.00, 987.77, 1318.51] },
+            { root: 164.81, bass: 82.41, chord: [246.94, 329.63, 392.00, 493.88, 659.25], scale: [659.25, 739.99, 783.99, 987.77, 1174.66] },
+            { root: 130.81, bass: 65.41, chord: [261.63, 329.63, 392.00, 523.25, 659.25], scale: [659.25, 783.99, 987.77, 1046.50, 1318.51] },
+            { root: 123.47, bass: 61.74, chord: [246.94, 311.13, 369.99, 440.00, 493.88], scale: [622.25, 739.99, 880.00, 987.77, 1174.66] }
+          ],
+          motifs: [4, 7, 6, 5],
+          harpSteps: [0, 3, 6, 10, 14]
+        }
+      ]
     },
-    // Bagian 3: Jembatan Taktis (Membangun Ketegangan — Gm9 -> Am7 -> Bbmaj7 -> C6)
-    {
-      progression: [
-        { root: 196.00, bass: 98.00, chord: [293.66, 349.23, 392.00, 466.16, 659.25], scale: [587.33, 698.46, 783.99, 932.33, 1174.66] },
-        { root: 220.00, bass: 110.00, chord: [261.63, 329.63, 392.00, 440.00, 587.33], scale: [523.25, 659.25, 783.99, 880.00, 1046.50] },
-        { root: 116.54, bass: 58.27, chord: [233.08, 293.66, 349.23, 440.00, 523.25], scale: [587.33, 698.46, 783.99, 880.00, 1046.50] },
-        { root: 130.81, bass: 65.41, chord: [261.63, 329.63, 392.00, 440.00, 587.33], scale: [523.25, 659.25, 783.99, 880.00, 1174.66] }
-      ],
-      motifs: [6, 2, 6, 7],
-      harpSteps: [2, 6, 10, 14]
-    },
-    // Bagian 4: Klimaks & Resolusi (Bbmaj7 -> C -> Dm9 -> A7)
-    {
-      progression: [
-        { root: 116.54, bass: 58.27, chord: [233.08, 293.66, 349.23, 440.00, 587.33], scale: [587.33, 698.46, 783.99, 880.00, 1174.66] },
-        { root: 130.81, bass: 65.41, chord: [261.63, 329.63, 392.00, 523.25, 587.33], scale: [523.25, 659.25, 783.99, 1046.50, 1174.66] },
-        { root: 146.83, bass: 73.42, chord: [293.66, 349.23, 440.00, 523.25, 659.25], scale: [587.33, 659.25, 698.46, 880.00, 1046.50] },
-        { root: 220.00, bass: 110.00, chord: [277.18, 329.63, 392.00, 440.00, 587.33], scale: [554.37, 659.25, 783.99, 880.00, 1174.66] }
-      ],
-      motifs: [4, 7, 1, 5],
-      harpSteps: [0, 3, 6, 12]
+    mystic: {
+      label: '🌙 Mistis',
+      leadWave: 'sine',
+      bpmByLevel: [78, 84, 92, 102],
+      sections: [
+        // Bagian 1: Dm9 -> Bbmaj7 -> Gm7 -> A7sus4
+        {
+          progression: [
+            { root: 146.83, bass: 73.42, chord: [293.66, 349.23, 440.00, 523.25, 659.25], scale: [587.33, 659.25, 698.46, 880.00, 1046.50] },
+            { root: 116.54, bass: 58.27, chord: [233.08, 293.66, 349.23, 440.00, 523.25], scale: [587.33, 698.46, 783.99, 880.00, 1046.50] },
+            { root: 196.00, bass: 98.00, chord: [293.66, 349.23, 392.00, 466.16, 587.33], scale: [587.33, 698.46, 783.99, 880.00, 1174.66] },
+            { root: 220.00, bass: 110.00, chord: [261.63, 329.63, 392.00, 493.88, 587.33], scale: [523.25, 659.25, 783.99, 880.00, 987.77] }
+          ],
+          motifs: [0, 1, 6, 2],
+          harpSteps: [0, 6, 12]
+        },
+        // Bagian 2: Fmaj7 -> C/E -> Dm7 -> Bbmaj7
+        {
+          progression: [
+            { root: 174.61, bass: 87.31, chord: [261.63, 329.63, 349.23, 440.00, 523.25], scale: [523.25, 659.25, 698.46, 880.00, 1046.50] },
+            { root: 164.81, bass: 82.41, chord: [261.63, 329.63, 392.00, 493.88, 587.33], scale: [523.25, 659.25, 783.99, 987.77, 1174.66] },
+            { root: 146.83, bass: 73.42, chord: [261.63, 293.66, 349.23, 440.00, 523.25], scale: [587.33, 659.25, 698.46, 880.00, 1046.50] },
+            { root: 116.54, bass: 58.27, chord: [233.08, 293.66, 349.23, 440.00, 587.33], scale: [587.33, 698.46, 783.99, 880.00, 1174.66] }
+          ],
+          motifs: [3, 4, 3, 5],
+          harpSteps: [0, 4, 10, 14]
+        }
+      ]
     }
-  ];
+  };
+
+  let currentTheme = (() => {
+    try {
+      const saved = localStorage.getItem(MUSIC_THEME_KEY);
+      return saved && THEMES[saved] ? saved : 'tavern';
+    } catch {
+      return 'tavern';
+    }
+  })();
 
   // 8 motif melodi dengan ritme sinkopasi & jeda yang bervariasi
   const MELODY_MOTIFS = [
@@ -343,11 +397,11 @@ export const MusicEngine = (() => {
   function playLeadNote(ctx, freq, time, dur) {
     const osc = ctx.createOscillator();
     const g = ctx.createGain();
-    osc.type = 'triangle';
+    const theme = THEMES[currentTheme] || THEMES.tavern;
+    osc.type = theme.leadWave || 'sine';
     osc.frequency.setValueAtTime(freq, time);
-    osc.frequency.linearRampToValueAtTime(freq * 1.004, time + dur * 0.5);
     g.gain.setValueAtTime(0.0001, time);
-    g.gain.linearRampToValueAtTime(0.11, time + 0.025);
+    g.gain.linearRampToValueAtTime(0.095, time + 0.025);
     g.gain.exponentialRampToValueAtTime(0.0001, time + dur);
     osc.connect(g);
     g.connect(stems.lead);
@@ -359,13 +413,13 @@ export const MusicEngine = (() => {
     const osc = ctx.createOscillator();
     const filt = ctx.createBiquadFilter();
     const g = ctx.createGain();
-    osc.type = 'sawtooth';
+    osc.type = 'triangle';
     osc.frequency.setValueAtTime(freq, time);
     filt.type = 'lowpass';
-    filt.frequency.setValueAtTime(1600, time);
-    filt.frequency.exponentialRampToValueAtTime(520, time + dur);
+    filt.frequency.setValueAtTime(1400, time);
+    filt.frequency.exponentialRampToValueAtTime(500, time + dur);
     g.gain.setValueAtTime(0.0001, time);
-    g.gain.linearRampToValueAtTime(0.075, time + 0.012);
+    g.gain.linearRampToValueAtTime(0.065, time + 0.015);
     g.gain.exponentialRampToValueAtTime(0.0001, time + dur);
     osc.connect(filt);
     filt.connect(g);
@@ -389,10 +443,14 @@ export const MusicEngine = (() => {
     const ctx = audioCtx;
     if (!ctx || !initialized) return;
 
-    const sectionIdx = Math.floor((stepIdx % 256) / 64);
-    const section = SECTIONS[sectionIdx];
-    const barIdx = Math.floor((stepIdx % 64) / 16);
-    const sub = stepIdx % 16;
+    const theme = THEMES[currentTheme] || THEMES.tavern;
+    const sections = theme.sections;
+    const totalSteps = sections.length * 64;
+    const wrapped = stepIdx % totalSteps;
+    const sectionIdx = Math.floor(wrapped / 64);
+    const section = sections[sectionIdx];
+    const barIdx = Math.floor((wrapped % 64) / 16);
+    const sub = wrapped % 16;
     const prog = section.progression[barIdx];
     const secPer16th = (60 / currentBpm) / 4;
     const swingTime = sub % 2 === 1 ? time + secPer16th * 0.12 : time;
@@ -520,7 +578,8 @@ export const MusicEngine = (() => {
     prevIntensity = targetIntensity;
     currentIntensity = targetIntensity;
 
-    const bpmByLevel = [80, 86, 94, 106];
+    const theme = THEMES[currentTheme] || THEMES.tavern;
+    const bpmByLevel = theme.bpmByLevel || [80, 86, 94, 106];
     currentBpm = bpmByLevel[targetIntensity];
     updateButtonLabel();
 
@@ -651,5 +710,17 @@ export const MusicEngine = (() => {
     }
   }
 
-  return { start, setEnabled, setVolume, syncToGameState, playOutcomeCadence, updateButtonLabel };
+  function getTheme() {
+    return currentTheme;
+  }
+
+  function setTheme(id) {
+    if (!THEMES[id]) return;
+    currentTheme = id;
+    try { localStorage.setItem(MUSIC_THEME_KEY, id); } catch {}
+    step = 0;
+    syncToGameState();
+  }
+
+  return { start, setEnabled, setVolume, getTheme, setTheme, syncToGameState, playOutcomeCadence, updateButtonLabel };
 })();

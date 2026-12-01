@@ -47,6 +47,8 @@ export function runBotTurnStep(ctx) {
 
       if (card.kind === 'hero') {
         ctx.summonHero('enemy', card);
+      } else if (card.spellType === 'aoe') {
+        ctx.castSpell('enemy', card, 'aoe', null);
       } else if (card.spellType === 'damage') {
         const killable = p.board.find(u => u.hp <= card.power);
         if (p.hp <= card.power) {
@@ -75,6 +77,8 @@ export function runBotTurnStep(ctx) {
       bot.mana -= 2;
       p.hp = Math.max(0, p.hp - 2);
       ctx.SFX.spell();
+      if (ctx.flashBetweenElements) ctx.flashBetweenElements(ctx.el.enemyCommander, ctx.el.playerCommander, '#a855f7');
+      if (ctx.showEmoteBubble) ctx.showEmoteBubble(ctx.el.playerCommander, '⚡ Sinar Gelap');
       ctx.floatNumber(ctx.el.playerCommander, '-2', 'dmg');
       ctx.burstElement(ctx.el.playerCommander, ['#a855f7', '#ef4444', '#ffffff'], 22);
       ctx.setBanner('Raja Kegelapan memakai Sinar Gelap (-2 HP Komandan)!');
